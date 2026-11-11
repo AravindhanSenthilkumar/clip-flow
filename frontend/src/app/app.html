@@ -1,0 +1,406 @@
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Clipflow home">
+      <span class="brand-mark">C</span>
+      <span>clipflow<span class="brand-dot">.</span></span>
+    </a>
+
+    <div class="workspace-label">WORKSPACE</div>
+    <nav class="step-nav" aria-label="Workflow steps">
+      <button class="step-link" [class.active]="step === 1" (click)="goToStep(1)">
+        <span class="step-number">01</span><span>Choose a video</span>
+      </button>
+      <button class="step-link" [class.active]="step === 2" [disabled]="!source" (click)="goToStep(2)">
+        <span class="step-number">02</span><span>Set your clips</span>
+      </button>
+      <button class="step-link" [class.active]="step === 3" [disabled]="!source" (click)="goToStep(3)">
+        <span class="step-number">03</span><span>Add details</span>
+      </button>
+      @if (step === 4) {
+        <div class="step-link active"><span class="step-number">04</span><span>Publish Shorts</span></div>
+      }
+    </nav>
+
+    <div class="sidebar-bottom">
+      <div class="youtube-status">
+        <span class="status-dot" [class.connected]="youtubeConnected"></span>
+        <div>
+          <strong>{{ youtubeConnected ? 'YouTube connected' : 'YouTube not connected' }}</strong>
+          <span>{{ youtubeConnected ? 'Ready to publish' : 'Connect before publishing' }}</span>
+        </div>
+      </div>
+      @if (!youtubeConnected) {
+        <button class="button button-outline connect-button" [disabled]="!youtubeConfigured || connectingYoutube || busy" (click)="connectYoutube()">
+          {{ connectingYoutube ? 'Connecting…' : youtubeConfigured ? 'Connect account' : 'Set up Google OAuth' }}
+        </button>
+      }
+      <p class="sidebar-footnote">Made for your next big moment.</p>
+    </div>
+  </aside>
+
+  <main class="main-content">
+    <header class="topbar">
+      <div class="breadcrumb">Studio <span>/</span> {{ step === 1 ? 'New project' : step === 2 ? 'Clip timing' : step === 3 ? 'Short details' : 'Publishing' }}</div>
+      <div class="topbar-right">
+        <span class="secure-label"><span class="lock-icon">●</span> Your media stays yours</span>
+        @if (source) {
+          <span class="source-pill"><span class="status-dot connected"></span>{{ source.name }}</span>
+        }
+      </div>
+    </header>
+
+    <div class="content-wrap">
+      @if (message) {
+        <div class="notice" [class.notice-error]="messageType === 'error'" [class.notice-success]="messageType === 'success'" [attr.role]="messageType === 'error' ? 'alert' : 'status'" aria-live="polite">
+          <span>{{ messageType === 'error' ? '!' : messageType === 'success' ? '✓' : 'i' }}</span>{{ message }}
+        </div>
+      }
+
+      @if (step === 1) {
+        <section class="page-section source-page">
+          <div class="eyebrow"><span class="eyebrow-line"></span> SHORTS WORKSPACE</div>
+          <h1>Make the moments<br />people <span class="accent-text">remember.</span></h1>
+          <p class="page-intro">Turn a long-form video into a set of ready-to-publish YouTube Shorts.</p>
+
+          <div class="source-card">
+            <div class="source-card-heading">
+              <div>
+                <span class="section-kicker">01 / SOURCE</span>
+                <h2>Start with your video</h2>
+                <p>Use a video file or a YouTube video you’re authorized to reuse.</p>
+              </div>
+              <div class="source-icon">▶</div>
+            </div>
+
+            <div class="source-tabs" role="tablist" aria-label="Video source">
+              <button [class.selected]="sourceMode === 'youtube'" (click)="sourceMode = 'youtube'">YouTube link</button>
+              <button [class.selected]="sourceMode === 'local'" (click)="sourceMode = 'local'">Local video</button>
+            </div>
+
+            @if (sourceMode === 'youtube') {
+              <label class="field-label" for="youtube-url">YouTube video URL</label>
+              <div class="input-with-icon">
+                <span>↗</span>
+                <input id="youtube-url" type="url" [(ngModel)]="youtubeUrl" placeholder="https://www.youtube.com/watch?v=…" autocomplete="url" />
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" [(ngModel)]="rightsConfirmed" />
+                <span>I own this video or have permission to download, edit, and publish it.</span>
+              </label>
+              <p class="helper-text">Downloads use yt-dlp without browser cookies. YouTube’s official Data API does not provide video downloads.</p>
+            } @else {
+              <label class="field-label" for="local-video">Choose a video from your device</label>
+              <label class="file-drop" for="local-video">
+                <span class="upload-icon">↑</span>
+                <strong>{{ selectedFile?.name || 'Drop a video here or browse files' }}</strong>
+                <span>MP4, MOV, MKV, WebM or AVI</span>
+                <input id="local-video" type="file" accept="video/*,.mkv,.avi" (change)="onFileSelected($event)" />
+              </label>
+            }
+
+            <div class="source-card-footer">
+              <span class="privacy-note"><span class="shield-icon">✓</span> Files are processed locally by this app</span>
+              <button class="button button-primary" [disabled]="busy || (sourceMode === 'youtube' && !youtubeUrl.trim()) || (sourceMode === 'local' && !selectedFile)" (click)="loadSource()">
+                {{ busy ? 'Loading video…' : 'Continue' }} <span>→</span>
+              </button>
+            </div>
+          </div>
+          <p class="disclaimer">Only use content you own or have permission to reuse. Uploads are subject to YouTube policies and your account’s API quota.</p>
+        </section>
+      }
+
+      @if (step === 2 && source) {
+        <section class="page-section">
+          <div class="page-heading-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span> STEP 02 / CLIP TIMING</div>
+              <h1>Find your <span class="accent-text">moments.</span></h1>
+              <p class="page-intro">Preview your source video and choose how many Shorts to create.</p>
+            </div>
+            <button class="button button-quiet" (click)="goToStep(1)">← Change video</button>
+          </div>
+
+          <div class="video-panel">
+            <div class="video-frame">
+              <video id="source-video" [src]="source.previewUrl" controls preload="metadata" (timeupdate)="updatePlayhead($event)" (error)="onSourcePreviewError()"></video>
+            </div>
+            <div class="video-meta">
+              <div><strong>{{ source.name }}</strong><span>{{ source.width }} × {{ source.height }} · {{ durationLabel }}</span></div>
+              <span class="video-time">{{ formatTime(currentTime) }} <span>/</span> {{ durationLabel }}</span>
+            </div>
+            <input class="seek-slider" type="range" min="0" [max]="source.duration" step="0.1" [value]="currentTime" (input)="seekFromInput($event)" aria-label="Seek video" />
+          </div>
+
+          <div class="count-row">
+            <div><span class="section-kicker">YOUR EDIT</span><h2>How many Shorts?</h2></div>
+            <div class="count-control">
+              <button aria-label="Remove one Short" [disabled]="clipCount <= 1" (click)="setClipCount(clipCount - 1)">−</button>
+              <input aria-label="Number of Shorts" type="number" min="1" max="20" [ngModel]="clipCount" (ngModelChange)="setClipCount($event)" />
+              <button aria-label="Add one Short" [disabled]="clipCount >= 20" (click)="setClipCount(clipCount + 1)">+</button>
+            </div>
+          </div>
+          <p class="helper-text count-hint">Up to 20 clips per project. Each Short must be 3 minutes or less.</p>
+
+          <div class="page-actions">
+            <button class="button button-quiet" (click)="goToStep(1)">← Back</button>
+            <button class="button button-primary" [disabled]="!clips.length" (click)="step = 3">Add details <span>→</span></button>
+          </div>
+        </section>
+      }
+
+      @if (step === 3 && source) {
+        <section class="page-section">
+          <div class="page-heading-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span> STEP 03 / SHORT DETAILS</div>
+              <h1>Give each one a <span class="accent-text">story.</span></h1>
+              <p class="page-intro">Set each Short’s range, preview it, and add its upload details.</p>
+            </div>
+            <span class="clips-count">{{ clips.length }} SHORTS</span>
+          </div>
+
+          <div class="framing-row">
+            <div><strong>Vertical framing</strong><span>Choose how landscape video fills a 9:16 frame.</span></div>
+            <div class="source-tabs framing-tabs">
+              <button [class.selected]="resizeMode === 'crop'" (click)="resizeMode = 'crop'">Crop to fill</button>
+              <button [class.selected]="resizeMode === 'fit'" (click)="resizeMode = 'fit'">Fit full frame</button>
+            </div>
+          </div>
+
+          <div class="details-list">
+            @for (clip of clips; track clip.id) {
+              <article class="details-card">
+                <div class="details-card-toolbar">
+                  <span class="section-kicker">SHORT {{ clip.id.toString().padStart(2, '0') }}</span>
+                  <button class="button button-quiet card-delete-button" [disabled]="clips.length <= 1" [attr.aria-label]="'Delete Short ' + clip.id" (click)="deleteShort(clip)">Delete</button>
+                </div>
+                <div class="details-card-top">
+                  <div class="short-preview">
+                    <video [src]="source.previewUrl + '#t=' + clip.start + ',' + clip.end" controls playsinline preload="metadata" [attr.aria-label]="'Preview Short ' + clip.id"></video>
+                    <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+                  </div>
+                  <div class="details-form">
+                    <div class="time-fields short-time-fields">
+                      <label [for]="'short-start-' + clip.id">Start time
+                        <span class="time-input-wrap"><input [id]="'short-start-' + clip.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="clip.start" /><span>sec</span></span>
+                      </label>
+                      <label [for]="'short-end-' + clip.id">End time
+                        <span class="time-input-wrap"><input [id]="'short-end-' + clip.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="clip.end" /><span>sec</span></span>
+                      </label>
+                    </div>
+                    @if (timingError(clip, source.duration); as timingErrorMessage) {
+                      <p class="field-error">{{ timingErrorMessage }}</p>
+                    }
+                    <div class="form-field title-field">
+                      <label [for]="'title-' + clip.id">Title <span>required · {{ clip.title.length }}/100</span></label>
+                      <input [id]="'title-' + clip.id" type="text" maxlength="100" [(ngModel)]="clip.title" placeholder="Give this Short a clear title" />
+                    </div>
+                    <div class="form-field">
+                      <label [for]="'description-' + clip.id">Description <span>optional</span></label>
+                      <textarea [id]="'description-' + clip.id" rows="3" maxlength="5000" [(ngModel)]="clip.description" placeholder="What should viewers know?"></textarea>
+                    </div>
+                    <div class="form-grid">
+                      <div class="form-field">
+                        <label [for]="'tags-' + clip.id">Tags <span>comma separated</span></label>
+                        <input [id]="'tags-' + clip.id" type="text" [(ngModel)]="clip.tags" placeholder="tutorial, highlights" />
+                      </div>
+                      <div class="form-field">
+                        <label [for]="'publish-' + clip.id">Publish at <span>optional</span></label>
+                        <input [id]="'publish-' + clip.id" type="datetime-local" [(ngModel)]="clip.publishAt" />
+                      </div>
+                    </div>
+                    @if (publishTimeError(clip); as publishTimeErrorMessage) {
+                      <p class="field-error">{{ publishTimeErrorMessage }}</p>
+                    }
+                    @if (clip.publishAt) {
+                      <p class="schedule-note">This Short will be uploaded as private and published at the selected time.</p>
+                    }
+                  </div>
+                </div>
+              </article>
+            }
+          </div>
+
+          <div class="details-list-actions">
+            <button class="button button-outline" [disabled]="clips.length >= 20" (click)="addShort()">+ Add YouTube Short</button>
+            <span>{{ clips.length }} / 20 Shorts</span>
+          </div>
+
+          <section class="reel-details-section">
+            <div class="instagram-card-heading">
+              <div>
+                <span class="section-kicker">MANUAL INSTAGRAM UPLOAD</span>
+                <h2>Prepare Reels for manual upload</h2>
+                <p>Each selected range becomes a separate MP4 in the local Reels folder.</p>
+              </div>
+              <span class="instagram-badge">{{ reels.length }} / 20 REELS</span>
+            </div>
+            <div class="reel-details-list">
+              @for (reel of reels; track reel.id) {
+                <article class="instagram-details-card">
+                  <div class="reel-card-heading">
+                    <div>
+                      <span class="section-kicker">REEL {{ reel.id.toString().padStart(2, '0') }}</span>
+                      <p>Choose the source range for this manual-upload video.</p>
+                    </div>
+                    <button class="button button-quiet card-delete-button" [attr.aria-label]="'Delete Reel ' + reel.id" (click)="deleteReel(reel)">Delete</button>
+                  </div>
+                  <div class="reel-preview-row">
+                    <div class="short-preview">
+                      <video [src]="source.previewUrl + '#t=' + reel.start + ',' + reel.end" controls playsinline preload="metadata" [attr.aria-label]="'Preview Instagram Reel ' + reel.id"></video>
+                      <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+                    </div>
+                    <div class="instagram-fields">
+                      <div class="time-fields">
+                        <label [for]="'reel-start-' + reel.id">Start time
+                          <span class="time-input-wrap"><input [id]="'reel-start-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.start" (ngModelChange)="onInstagramSelectionChanged(reel)" /><span>sec</span></span>
+                        </label>
+                        <label [for]="'reel-end-' + reel.id">End time
+                          <span class="time-input-wrap"><input [id]="'reel-end-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.end" (ngModelChange)="onInstagramSelectionChanged(reel)" /><span>sec</span></span>
+                        </label>
+                      </div>
+                      @if (instagramRangeError(reel); as rangeError) {
+                        <p class="field-error">{{ rangeError }}</p>
+                      }
+                    </div>
+                  </div>
+                </article>
+              }
+            </div>
+            <div class="details-list-actions">
+              <button class="button button-outline" [disabled]="reels.length >= 20" (click)="addReel()">+ Add Instagram Reel</button>
+              <span>New Reels start at 00:00–00:30; adjust their range if needed.</span>
+            </div>
+          </section>
+
+          <div class="page-actions">
+            <button class="button button-quiet" (click)="goToStep(2)">← Adjust timing</button>
+            <div class="publish-actions">
+              @if (!youtubeConnected) {
+                <button class="button button-outline" [disabled]="!youtubeConfigured || connectingYoutube || busy" (click)="connectYoutube()">
+                  {{ connectingYoutube ? 'Connecting…' : youtubeConfigured ? 'Connect YouTube' : 'Set up Google OAuth' }}
+                </button>
+              }
+              <button class="button button-primary" [disabled]="!validClips || !youtubeConnected" (click)="publishShorts()">
+                {{ busy && publishDiscarded ? 'Return to publishing' : reels.length ? 'Upload Shorts & prepare Reels' : 'Upload YouTube Shorts' }} <span>→</span>
+              </button>
+            </div>
+          </div>
+          @if (!youtubeConfigured) {
+            <div class="setup-callout"><strong>One-time setup needed.</strong> Add your Google OAuth client secrets to the backend and enable YouTube Data API v3. See the project README.</div>
+          }
+          @else if (!youtubeConnected) {
+            <div class="setup-callout"><strong>Connect your channel.</strong> You’ll be redirected to Google to approve YouTube uploads. This app never asks for your Google password.</div>
+          }
+        </section>
+      }
+
+      @if (step === 4) {
+        <section class="page-section publish-page">
+          <div class="eyebrow"><span class="eyebrow-line"></span> STEP 04 / PUBLISH</div>
+          <h1>{{ allUploadsComplete ? 'Your Shorts are' : 'Publishing your' }}<br /><span class="accent-text">{{ allUploadsComplete ? (reels.length ? 'uploaded; Reels ready.' : 'uploaded.') : 'Shorts.' }}</span></h1>
+          <p class="page-intro">{{ busy ? 'YouTube Shorts are uploading while your Instagram Reels are rendered into their local folder. Keep this page open.' : 'Your YouTube upload and local Reel preparation status.' }}</p>
+
+          <div class="publish-progress">
+            <div><span>OVERALL PROGRESS</span><strong>{{ overallProgressPercent }}% <small>· {{ completedCount }} / {{ clips.length + reels.length }} ready</small></strong></div>
+            <div class="progress-track"><span [style.width.%]="overallProgressPercent"></span></div>
+          </div>
+
+          <div class="publish-list">
+            @for (clip of clips; track clip.id) {
+              <div class="publish-item">
+                <div class="publish-index">{{ clip.id.toString().padStart(2, '0') }}</div>
+                <div class="publish-item-copy">
+                  <strong>{{ clip.title }}</strong>
+                  <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+                  <div class="item-progress">
+                    <div class="item-progress-label"><span>{{ clip.progressStage }}</span><strong>{{ clip.progressPercent }}%</strong></div>
+                    <div class="progress-track"><span [style.width.%]="clip.progressPercent"></span></div>
+                  </div>
+                  @if (clip.state === 'rendering') {
+                    <span class="render-state">{{ clip.progressPercent < 50 ? 'Rendering vertical video…' : 'Rendered; preparing upload…' }}</span>
+                  }
+                  @if (clip.youtubeUrl) {
+                    <a class="video-link" [href]="clip.youtubeUrl" target="_blank" rel="noopener">View on YouTube ↗</a>
+                  }
+                  @if (clip.youtubeError) {
+                    <p class="upload-error">{{ clip.youtubeError }}</p>
+                  }
+                </div>
+                <span class="publish-state" [class.state-done]="clip.youtubeState === 'uploaded'" [class.state-active]="clip.youtubeState === 'uploading'" [class.state-failed]="clip.youtubeState === 'failed'">
+                  {{ clip.youtubeState === 'uploading' ? 'Uploading…' : clip.youtubeState === 'uploaded' ? 'Uploaded' : clip.youtubeState === 'failed' ? 'Failed' : 'Waiting' }}
+                </span>
+              </div>
+            }
+            @for (reel of reels; track reel.id) {
+              <div class="publish-item">
+                <div class="publish-index">IG{{ reel.id }}</div>
+                <div class="publish-item-copy">
+                  <strong>Instagram Reel {{ reel.id }} · manual upload</strong>
+                  <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+                  <div class="item-progress">
+                    <div class="item-progress-label"><span>{{ reel.progressStage }}</span><strong>{{ reel.progressPercent }}%</strong></div>
+                    <div class="progress-track"><span [style.width.%]="reel.progressPercent"></span></div>
+                  </div>
+                  @if (reel.state === 'rendering') {
+                    <span class="render-state">Rendering Reel into its local folder…</span>
+                  }
+                  @if (reel.state === 'ready' && reel.downloadUrl && reel.fileName) {
+                    <a class="video-link" [href]="reel.downloadUrl" [download]="reel.fileName">Download {{ reel.fileName }} ↧</a>
+                    <span class="local-folder-path">Saved in: {{ reel.folder }}</span>
+                  }
+                  @if (reel.error) {
+                    <p class="upload-error">{{ reel.error }}</p>
+                  }
+                </div>
+                <span class="publish-state" [class.state-done]="reel.state === 'ready'" [class.state-active]="reel.state === 'rendering'" [class.state-failed]="reel.state === 'failed'">
+                  {{ reel.state === 'rendering' ? 'Rendering…' : reel.state === 'ready' ? 'Ready locally' : reel.state === 'failed' ? 'Failed' : 'Waiting' }}
+                </span>
+              </div>
+            }
+          </div>
+
+          <div class="page-actions">
+            <button class="button button-quiet" (click)="cancelPublishView()">Cancel</button>
+            @if (!busy && hasFailedClips) {
+              <button class="button button-primary" (click)="retryFailed()">Retry failed items <span>↻</span></button>
+            }
+            @if (!busy && allUploadsComplete) {
+              <button class="button button-primary" (click)="goToStep(1)">Create another <span>→</span></button>
+            }
+          </div>
+        </section>
+      }
+    </div>
+    <footer class="page-footer"><span>CLIPFLOW STUDIO</span><span>Make something worth sharing.</span></footer>
+  </main>
+</div>
+
+@if (cancelDialogOpen) {
+  <div class="dialog-backdrop" role="presentation" (click)="closeCancelDialog()">
+    <section
+      class="confirm-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cancel-publish-title"
+      aria-describedby="cancel-publish-description"
+      (click)="$event.stopPropagation()"
+    >
+      <span class="section-kicker">CANCEL PUBLISHING</span>
+      <h2 id="cancel-publish-title">Are you sure?</h2>
+      <p id="cancel-publish-description">
+        Yes will stop queued Shorts and Reels, stop active rendering, and return to Add details.
+        A YouTube upload chunk already in progress may finish.
+      </p>
+      @if (cancelDialogError) {
+        <p class="field-error" role="alert">{{ cancelDialogError }}</p>
+      }
+      <div class="confirm-dialog-actions">
+        <button class="button button-quiet" [disabled]="cancelRequestInProgress" (click)="closeCancelDialog()">No, keep publishing</button>
+        <button class="button button-primary" [disabled]="cancelRequestInProgress" (click)="confirmCancelPublish()">
+          {{ cancelRequestInProgress ? 'Canceling…' : 'Yes, cancel and return' }}
+        </button>
+      </div>
+    </section>
+  </div>
+}
