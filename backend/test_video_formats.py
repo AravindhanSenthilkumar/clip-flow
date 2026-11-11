@@ -12,13 +12,14 @@ class YoutubeShortFormatTests(unittest.TestCase):
             root = Path(directory)
             source_path = root / "source.mp4"
             source_path.write_bytes(b"source")
+            (root / "logo.png").write_bytes(b"logo")
             output_dir = root / "shorts"
             output_dir.mkdir()
             source = clipflow_app.VideoSource(
                 id="source-test",
                 path=source_path,
                 name="source.mp4",
-                duration=30,
+                duration=240,
                 width=1920,
                 height=1080,
                 color_options=(),
@@ -31,12 +32,13 @@ class YoutubeShortFormatTests(unittest.TestCase):
 
             request = clipflow_app.RenderRequest(
                 sourceId="source-test",
-                start=2,
-                end=8,
+                start=50,
+                end=70,
             )
             with (
                 patch.dict(clipflow_app._sources, {"source-test": source}, clear=True),
                 patch.dict(clipflow_app._rendered, {}, clear=True),
+                patch.object(clipflow_app, "ROOT", root),
                 patch.object(clipflow_app, "OUTPUT_DIR", output_dir),
                 patch.object(clipflow_app, "_ffmpeg_path", return_value="ffmpeg"),
                 patch.object(clipflow_app, "_run_ffmpeg", side_effect=fake_ffmpeg),
@@ -51,6 +53,11 @@ class YoutubeShortFormatTests(unittest.TestCase):
             self.assertIn("libopus", command)
             self.assertIn("15", command)
             self.assertNotIn("-movflags", command)
+            input_positions = [index for index, value in enumerate(command) if value == "-i"]
+            duration_option = command.index("-t")
+            self.assertAlmostEqual(float(command[command.index("-ss") + 1]), 50)
+            self.assertAlmostEqual(float(command[duration_option + 1]), 20)
+            self.assertGreater(duration_option, input_positions[-1] + 1)
 
     def test_uploads_webm_with_matching_youtube_mime_type(self) -> None:
         class UploadRequest:

@@ -1,5 +1,5 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectorRef, Component, HostListener, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, HostListener, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom, Observable, Subscription } from 'rxjs';
 
@@ -16,6 +16,7 @@ interface Clip {
   id: number;
   start: number;
   end: number;
+  previewTime: number;
   title: string;
   description: string;
   tags: string;
@@ -85,6 +86,8 @@ interface PublishRecoverySnapshot {
   styleUrl: './app.css',
 })
 export class App implements OnInit {
+  @ViewChild('contentWrap') private contentWrap?: ElementRef<HTMLElement>;
+
   source: Source | null = null;
   sourceMode: 'youtube' | 'local' = 'youtube';
   youtubeUrl = '';
@@ -205,7 +208,7 @@ export class App implements OnInit {
       }
       this.publishNavigationGuard = false;
       this.publishDiscarded = operationInProgress;
-      this.step = 3;
+      this.setStep(3);
       this.cancelDialogOpen = false;
       this.showMessage(
         operationInProgress
@@ -274,6 +277,7 @@ export class App implements OnInit {
     this.source = parsed.source;
     this.clips = parsed.clips.map((clip) => ({
       ...clip,
+      previewTime: clip.start,
       state: 'ready',
       youtubeState: clip.youtubeState === 'uploaded' ? 'uploaded' : 'ready',
       progressStage: clip.youtubeState === 'uploaded' ? 'Uploaded' : 'Canceled',
@@ -287,7 +291,7 @@ export class App implements OnInit {
     this.resizeMode = parsed.resizeMode;
     this.completedCount = this.clips.filter((clip) => clip.youtubeState === 'uploaded').length +
       this.reels.filter((reel) => reel.state === 'ready').length;
-    this.step = 3;
+    this.setStep(3);
     this.busy = false;
     this.publishNavigationGuard = false;
     this.publishDiscarded = false;
@@ -488,7 +492,7 @@ export class App implements OnInit {
         this.clipCount = 3;
         this.clips = this.createClips(this.clipCount);
         this.reels = [this.createReel(1)];
-        this.step = 2;
+        this.setStep(2);
         this.busy = false;
         this.showMessage(`Ready to make Shorts from ${source.name}.`, 'success');
         this.changeDetector.markForCheck();
@@ -520,7 +524,13 @@ export class App implements OnInit {
       const end = Math.min(duration, start + segmentLength);
       const existing = this.clips[index];
       return existing
-        ? { ...existing, id: index + 1, start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) }
+        ? {
+            ...existing,
+            id: index + 1,
+            start: Number(start.toFixed(2)),
+            end: Number(end.toFixed(2)),
+            previewTime: Number(start.toFixed(2)),
+          }
         : this.createClip(index + 1, start, end);
     });
   }
@@ -539,6 +549,7 @@ export class App implements OnInit {
       id,
       start: Number(start.toFixed(2)),
       end: Number(end.toFixed(2)),
+      previewTime: Number(start.toFixed(2)),
       title: `Short ${id}`,
       description: '',
       tags: '',
@@ -577,6 +588,7 @@ export class App implements OnInit {
       ...clip,
       start: Number((duration * index / newCount).toFixed(2)),
       end: Number((duration * (index + 1) / newCount).toFixed(2)),
+      previewTime: Number((duration * index / newCount).toFixed(2)),
     }));
     this.clips.push(this.createClip(
       newCount,
@@ -636,6 +648,60 @@ export class App implements OnInit {
     this.currentTime = (event.target as HTMLVideoElement).currentTime;
   }
 
+  initializeClipPreview(clip: Clip, video: HTMLVideoElement): void {
+    video.currentTime = clip.start;
+    clip.previewTime = clip.start;
+  }
+
+  onClipPreviewPlay(clip: Clip, video: HTMLVideoElement): void {
+    video.currentTime = clip.start;
+    clip.previewTime = clip.start;
+  }
+
+  updateClipPreviewTime(clip: Clip, event: Event, video: HTMLVideoElement): void {
+    if (!video.paused && video.currentTime >= clip.end) {
+      video.pause();
+      video.currentTime = clip.end;
+    }
+    clip.previewTime = video.currentTime;
+  }
+
+  updateClipBoundary(clip: Clip, boundary: 'start' | 'end', value: number): void {
+    const duration = this.source?.duration ?? 0;
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    const clipLength = clip.end - clip.start;
+    const selectedTime = Math.max(0, Math.min(duration, Number(value)));
+    if (boundary === 'start') {
+      clip.start = selectedTime;
+      if (clip.start >= clip.end) {
+        clip.end = Math.min(duration, clip.start + clipLength);
+        if (clip.end <= clip.start) {
+          clip.start = Math.max(0, clip.end - clipLength);
+        }
+      }
+    } else {
+      clip.end = selectedTime;
+      if (clip.end <= clip.start) {
+        clip.start = Math.max(0, clip.end - clipLength);
+        if (clip.end <= clip.start) {
+          clip.end = Math.min(duration, clip.start + clipLength);
+        }
+      }
+    }
+    clip.start = Number(clip.start.toFixed(2));
+    clip.end = Number(clip.end.toFixed(2));
+  }
+
+  updateClipBoundaryFromInput(clip: Clip, boundary: 'start' | 'end', event: Event): void {
+    this.updateClipBoundary(
+      clip,
+      boundary,
+      Number((event.target as HTMLInputElement).value),
+    );
+  }
+
   onInstagramSelectionChanged(reel: InstagramReel): void {
     if (reel.state === 'ready') {
       this.completedCount = Math.max(0, this.completedCount - 1);
@@ -678,7 +744,7 @@ export class App implements OnInit {
   async publishShorts(): Promise<void> {
     if (this.busy) {
       if (this.publishDiscarded) {
-        this.step = 4;
+        this.setStep(4);
         this.publishDiscarded = false;
         this.publishNavigationGuard = true;
         window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -714,7 +780,7 @@ export class App implements OnInit {
     this.completedCount = this.clips.reduce((count, clip) =>
       count + Number(clip.youtubeState === 'uploaded'), 0) +
       this.reels.filter((reel) => reel.state === 'ready').length;
-    this.step = 4;
+    this.setStep(4);
     this.publishNavigationGuard = true;
     this.publishDiscarded = false;
     window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -1011,8 +1077,15 @@ export class App implements OnInit {
       return;
     }
     if (step === 1 || (step === 2 && this.source) || (step === 3 && this.source)) {
-      this.step = step;
+      this.setStep(step);
       this.clearMessage();
+    }
+  }
+
+  private setStep(step: 1 | 2 | 3 | 4): void {
+    this.step = step;
+    if (this.contentWrap) {
+      this.contentWrap.nativeElement.scrollTop = 0;
     }
   }
 

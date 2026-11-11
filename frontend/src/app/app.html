@@ -49,7 +49,7 @@
       </div>
     </header>
 
-    <div class="content-wrap">
+    <div class="content-wrap" #contentWrap>
       @if (message) {
         <div class="notice" [class.notice-error]="messageType === 'error'" [class.notice-success]="messageType === 'success'" [attr.role]="messageType === 'error' ? 'alert' : 'status'" aria-live="polite">
           <span>{{ messageType === 'error' ? '!' : messageType === 'success' ? '✓' : 'i' }}</span>{{ message }}
@@ -143,7 +143,7 @@
 
           <div class="page-actions">
             <button class="button button-quiet" (click)="goToStep(1)">← Back</button>
-            <button class="button button-primary" [disabled]="!clips.length" (click)="step = 3">Add details <span>→</span></button>
+            <button class="button button-primary" [disabled]="!clips.length" (click)="goToStep(3)">Add details <span>→</span></button>
           </div>
         </section>
       }
@@ -175,9 +175,25 @@
                   <button class="button button-quiet card-delete-button" [disabled]="clips.length <= 1" [attr.aria-label]="'Delete Short ' + clip.id" (click)="deleteShort(clip)">Delete</button>
                 </div>
                 <div class="details-card-top">
-                  <div class="short-preview">
-                    <video [src]="source.previewUrl + '#t=' + clip.start + ',' + clip.end" controls playsinline preload="metadata" [attr.aria-label]="'Preview Short ' + clip.id"></video>
-                    <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+                  <div class="short-preview-column">
+                    <div class="short-preview">
+                      <video #clipVideo [src]="source.previewUrl" controls playsinline preload="metadata" (loadedmetadata)="initializeClipPreview(clip, clipVideo)" (play)="onClipPreviewPlay(clip, clipVideo)" (timeupdate)="updateClipPreviewTime(clip, $event, clipVideo)" [attr.aria-label]="'Preview source video for Short ' + clip.id"></video>
+                      <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+                    </div>
+                    <div class="clip-range-picker">
+                      <div class="clip-range-heading">
+                        <strong>Clip range</strong>
+                      </div>
+                      <label class="clip-range-control" [for]="'range-start-' + clip.id">
+                        <span>Start · {{ formatTime(clip.start) }}</span>
+                        <input [id]="'range-start-' + clip.id" type="range" min="0" [max]="source.duration" step="0.1" [value]="clip.start" (input)="updateClipBoundaryFromInput(clip, 'start', $event)" [attr.aria-valuetext]="formatTime(clip.start)" />
+                      </label>
+                      <label class="clip-range-control" [for]="'range-end-' + clip.id">
+                        <span>End · {{ formatTime(clip.end) }}</span>
+                        <input [id]="'range-end-' + clip.id" type="range" min="0" [max]="source.duration" step="0.1" [value]="clip.end" (input)="updateClipBoundaryFromInput(clip, 'end', $event)" [attr.aria-valuetext]="formatTime(clip.end)" />
+                      </label>
+                      <span class="clip-playhead-position">Preview position · {{ formatTime(clip.previewTime) }}</span>
+                    </div>
                   </div>
                   <div class="details-form">
                     <div class="time-fields short-time-fields">

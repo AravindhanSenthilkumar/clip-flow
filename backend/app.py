@@ -677,7 +677,6 @@ def render_short(request: RenderRequest) -> dict[str, str]:
         "-hide_banner", "-loglevel", "error", "-y",
         "-ss", str(request.start),
         "-i", str(source.path),
-        "-t", str(request.end - request.start),
     ]
     logo_path = ROOT.parent / "logo.png"
     if logo_path.is_file():
@@ -719,6 +718,7 @@ def render_short(request: RenderRequest) -> dict[str, str]:
             "-b:a", "192k",
             *source.color_options,
         ])
+    command.extend(["-t", str(clip_duration)])
     command.append(str(output_path))
     try:
         _run_ffmpeg(

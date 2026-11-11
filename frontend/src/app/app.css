@@ -1007,9 +1007,54 @@ select:focus,
   margin-bottom: 2px;
 }
 
+.clip-range-picker {
+  background: #f7f8f4;
+  border-radius: 7px;
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+}
+
+.short-preview-column {
+  align-self: start;
+  min-width: 0;
+}
+
+.clip-range-heading {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.clip-range-control {
+  align-items: center;
+  display: grid;
+  gap: 2px;
+}
+
+.clip-range-heading strong,
+.clip-range-control > span,
+.clip-playhead-position {
+  color: #68705f;
+  font-size: 9px;
+}
+
+.clip-playhead-position {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-range-control input {
+  accent-color: #8eaf51;
+  cursor: pointer;
+  min-width: 0;
+  width: 100%;
+}
+
 .details-form {
   display: grid;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1019,6 +1064,7 @@ select:focus,
 
 .form-field label {
   font-size: 10px;
+  margin-bottom: 4px;
 }
 
 .form-field label span {
@@ -1053,7 +1099,7 @@ select:focus,
 
 .form-grid {
   display: grid;
-  gap: 11px 13px;
+  gap: 7px 13px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
