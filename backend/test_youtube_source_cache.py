@@ -83,6 +83,5 @@ class YoutubeSourceCacheTests(unittest.TestCase):
                 self.assertEqual(reused["duration"], first["duration"])
                 self.assertTrue(Path(clipflow_app._sources[reused["id"]].path).is_file())
 
-
 if __name__ == "__main__":
     unittest.main()

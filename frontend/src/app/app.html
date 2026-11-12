@@ -230,6 +230,8 @@
                     }
                     @if (clip.publishAt) {
                       <p class="schedule-note">This Short will be uploaded as private and published at the selected time.</p>
+                    } @else {
+                      <p class="schedule-note">This Short will be uploaded with public visibility.</p>
                     }
                   </div>
                 </div>
@@ -262,17 +264,31 @@
                     <button class="button button-quiet card-delete-button" [attr.aria-label]="'Delete Reel ' + reel.id" (click)="deleteReel(reel)">Delete</button>
                   </div>
                   <div class="reel-preview-row">
-                    <div class="short-preview">
-                      <video [src]="source.previewUrl + '#t=' + reel.start + ',' + reel.end" controls playsinline preload="metadata" [attr.aria-label]="'Preview Instagram Reel ' + reel.id"></video>
-                      <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+                    <div class="reel-preview-column">
+                      <div class="short-preview">
+                        <video #reelVideo [src]="source.previewUrl" controls playsinline preload="metadata" (loadedmetadata)="initializeReelPreview(reel, reelVideo)" (play)="onReelPreviewPlay(reel, reelVideo)" (timeupdate)="updateReelPreviewTime(reel, reelVideo)" [attr.aria-label]="'Preview Instagram Reel ' + reel.id"></video>
+                        <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+                      </div>
+                      <div class="clip-range-picker">
+                        <div class="clip-range-heading"><strong>Reel range</strong></div>
+                        <label class="clip-range-control" [for]="'reel-range-start-' + reel.id">
+                          <span>Start · {{ formatTime(reel.start) }}</span>
+                          <input [id]="'reel-range-start-' + reel.id" type="range" min="0" [max]="source.duration" step="0.1" [value]="reel.start" (input)="updateReelBoundaryFromInput(reel, 'start', $event, reelVideo)" [attr.aria-valuetext]="formatTime(reel.start)" [attr.aria-label]="'Set Instagram Reel ' + reel.id + ' start time'" />
+                        </label>
+                        <label class="clip-range-control" [for]="'reel-range-end-' + reel.id">
+                          <span>End · {{ formatTime(reel.end) }}</span>
+                          <input [id]="'reel-range-end-' + reel.id" type="range" min="0" [max]="source.duration" step="0.1" [value]="reel.end" (input)="updateReelBoundaryFromInput(reel, 'end', $event, reelVideo)" [attr.aria-valuetext]="formatTime(reel.end)" [attr.aria-label]="'Set Instagram Reel ' + reel.id + ' end time'" />
+                        </label>
+                        <span class="clip-playhead-position">Preview position · {{ formatTime(reel.previewTime) }}</span>
+                      </div>
                     </div>
                     <div class="instagram-fields">
                       <div class="time-fields">
                         <label [for]="'reel-start-' + reel.id">Start time
-                          <span class="time-input-wrap"><input [id]="'reel-start-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.start" (ngModelChange)="onInstagramSelectionChanged(reel)" /><span>sec</span></span>
+                          <span class="time-input-wrap"><input [id]="'reel-start-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.start" (ngModelChange)="onInstagramSelectionChanged(reel, reelVideo)" /><span>sec</span></span>
                         </label>
                         <label [for]="'reel-end-' + reel.id">End time
-                          <span class="time-input-wrap"><input [id]="'reel-end-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.end" (ngModelChange)="onInstagramSelectionChanged(reel)" /><span>sec</span></span>
+                          <span class="time-input-wrap"><input [id]="'reel-end-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1" [(ngModel)]="reel.end" (ngModelChange)="onInstagramSelectionChanged(reel, reelVideo)" /><span>sec</span></span>
                         </label>
                       </div>
                       @if (instagramRangeError(reel); as rangeError) {

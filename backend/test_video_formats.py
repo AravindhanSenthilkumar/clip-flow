@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -83,18 +84,31 @@ class YoutubeShortFormatTests(unittest.TestCase):
                 media_arguments["path"] = args[0]
                 return object()
 
+            scheduled_publish_at = datetime.now(timezone.utc) + timedelta(days=1)
             with (
                 patch.dict(clipflow_app._rendered, {"rendered-test": rendered_path}, clear=True),
                 patch.object(clipflow_app, "_google_credentials", return_value=object()),
                 patch.object(clipflow_app, "build", return_value=Youtube()),
                 patch.object(clipflow_app, "MediaFileUpload", side_effect=fake_media_file_upload),
             ):
-                response = clipflow_app.upload_short(
-                    clipflow_app.YoutubeUploadRequest(
-                        renderedId="rendered-test",
-                        title="Test Short",
+                for publish_at, expected_privacy in (
+                    (None, "public"),
+                    (scheduled_publish_at, "private"),
+                ):
+                    response = clipflow_app.upload_short(
+                        clipflow_app.YoutubeUploadRequest(
+                            renderedId="rendered-test",
+                            title="Test Short",
+                            publishAt=publish_at,
+                        )
                     )
-                )
+                    body = media_arguments["insert"]["body"]
+                    self.assertEqual(body["status"]["privacyStatus"], expected_privacy)
+                    if publish_at is not None:
+                        self.assertEqual(body["status"]["publishAt"], publish_at.isoformat().replace("+00:00", "Z"))
+                    else:
+                        self.assertNotIn("publishAt", body["status"])
+                    self.assertEqual(response["videoId"], "abcdefghijk")
 
             self.assertEqual(media_arguments["path"], str(rendered_path))
             self.assertEqual(media_arguments["mimetype"], "video/webm")
@@ -110,7 +124,6 @@ class YoutubeShortFormatTests(unittest.TestCase):
             )
             self.assertNotIn("defaultAudioLanguage", body["snippet"])
             self.assertNotIn("recordingDetails", body)
-            self.assertEqual(response["videoId"], "abcdefghijk")
 
 
 if __name__ == "__main__":

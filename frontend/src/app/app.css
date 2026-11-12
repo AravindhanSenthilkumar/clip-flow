@@ -945,6 +945,10 @@ select:focus,
   grid-template-columns: 133px minmax(0, 1fr);
 }
 
+.reel-preview-column {
+  min-width: 0;
+}
+
 .reel-preview-row .instagram-fields {
   align-content: start;
   padding-top: 8px;

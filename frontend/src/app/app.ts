@@ -35,6 +35,7 @@ interface InstagramReel {
   id: number;
   start: number;
   end: number;
+  previewTime: number;
   state: 'waiting' | 'rendering' | 'ready' | 'failed' | 'canceled';
   progressId: string;
   progressPercent: number;
@@ -284,6 +285,7 @@ export class App implements OnInit {
     }));
     this.reels = parsed.reels.map((reel) => ({
       ...reel,
+      previewTime: reel.start,
       state: reel.state === 'ready' ? 'ready' : reel.renderedId ? 'ready' : 'waiting',
       progressStage: reel.state === 'ready' || reel.renderedId ? 'Ready' : 'Canceled',
     }));
@@ -567,6 +569,7 @@ export class App implements OnInit {
       id,
       start: 0,
       end: Math.min(30, this.source?.duration ?? 30),
+      previewTime: 0,
       state: 'waiting',
       progressId: this.createProgressId(),
       progressPercent: 0,
@@ -666,6 +669,42 @@ export class App implements OnInit {
     clip.previewTime = video.currentTime;
   }
 
+  initializeReelPreview(reel: InstagramReel, video: HTMLVideoElement): void {
+    this.seekReelPreviewTo(reel, reel.start, video);
+  }
+
+  onReelPreviewPlay(reel: InstagramReel, video: HTMLVideoElement): void {
+    if (video.currentTime < reel.start || video.currentTime >= reel.end) {
+      this.seekReelPreviewTo(reel, reel.start, video);
+    }
+  }
+
+  updateReelPreviewTime(reel: InstagramReel, video: HTMLVideoElement): void {
+    if (video.currentTime < reel.start) {
+      video.pause();
+      this.seekReelPreviewTo(reel, reel.start, video);
+      return;
+    }
+    if (video.currentTime >= reel.end) {
+      video.pause();
+      this.seekReelPreviewTo(reel, reel.end, video);
+      return;
+    }
+    reel.previewTime = video.currentTime;
+  }
+
+  private seekReelPreviewTo(reel: InstagramReel, value: number, video: HTMLVideoElement): void {
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    const duration = this.source?.duration ?? Number.MAX_SAFE_INTEGER;
+    const start = Math.max(0, Math.min(duration, Number.isFinite(reel.start) ? reel.start : 0));
+    const end = Math.max(start, Math.min(duration, Number.isFinite(reel.end) ? reel.end : start));
+    const time = Math.max(start, Math.min(end, value));
+    video.currentTime = time;
+    reel.previewTime = time;
+  }
+
   updateClipBoundary(clip: Clip, boundary: 'start' | 'end', value: number): void {
     const duration = this.source?.duration ?? 0;
     if (!Number.isFinite(value)) {
@@ -702,7 +741,49 @@ export class App implements OnInit {
     );
   }
 
-  onInstagramSelectionChanged(reel: InstagramReel): void {
+  updateReelBoundaryFromInput(
+    reel: InstagramReel,
+    boundary: 'start' | 'end',
+    event: Event,
+    video: HTMLVideoElement,
+  ): void {
+    const duration = this.source?.duration ?? 0;
+    const value = Number((event.target as HTMLInputElement).value);
+    if (!Number.isFinite(value) || duration <= 0) {
+      return;
+    }
+
+    const minimumLength = Math.min(3, duration);
+    const reelLength = reel.end - reel.start;
+    const lengthToPreserve = Math.max(
+      minimumLength,
+      Number.isFinite(reelLength) ? reelLength : minimumLength,
+    );
+    const selectedTime = Math.max(0, Math.min(duration, value));
+    if (boundary === 'start') {
+      reel.start = selectedTime;
+      if (reel.start > reel.end - minimumLength) {
+        reel.end = Math.min(duration, reel.start + lengthToPreserve);
+        if (reel.end - reel.start < minimumLength) {
+          reel.start = Math.max(0, reel.end - minimumLength);
+        }
+      }
+    } else {
+      reel.end = selectedTime;
+      if (reel.end < reel.start + minimumLength) {
+        reel.start = Math.max(0, reel.end - lengthToPreserve);
+        if (reel.end - reel.start < minimumLength) {
+          reel.end = Math.min(duration, reel.start + minimumLength);
+        }
+      }
+    }
+
+    reel.start = Number(reel.start.toFixed(2));
+    reel.end = Number(reel.end.toFixed(2));
+    this.onInstagramSelectionChanged(reel, video);
+  }
+
+  onInstagramSelectionChanged(reel: InstagramReel, video: HTMLVideoElement): void {
     if (reel.state === 'ready') {
       this.completedCount = Math.max(0, this.completedCount - 1);
     }
@@ -715,6 +796,7 @@ export class App implements OnInit {
     reel.downloadUrl = undefined;
     reel.state = 'waiting';
     reel.error = undefined;
+    this.seekReelPreviewTo(reel, reel.start, video);
   }
 
   connectYoutube(): void {
@@ -1021,14 +1103,22 @@ export class App implements OnInit {
   private startProgressPolling(progressId: string, onProgress: (progress: TaskProgress) => void): () => void {
     let active = true;
     let consecutiveFailures = 0;
+    let lastProgress: TaskProgress = {
+      percent: 0,
+      stage: 'Waiting for progress',
+      status: 'running',
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let subscription: Subscription | undefined;
-    const retryOrStop = (): void => {
+    const retry = (): void => {
       consecutiveFailures += 1;
-      if (active && consecutiveFailures < 8) {
-        timer = setTimeout(poll, 400);
-      } else if (active) {
-        onProgress({ percent: 0, stage: 'Progress unavailable', status: 'running' });
+      if (active) {
+        onProgress({
+          ...lastProgress,
+          stage: 'Reconnecting to progress…',
+          status: 'running',
+        });
+        timer = setTimeout(poll, Math.min(400 * consecutiveFailures, 2000));
       }
     };
     const poll = (): void => {
@@ -1037,22 +1127,23 @@ export class App implements OnInit {
       }
       subscription = this.http.get<TaskProgress>(`/api/progress/${progressId}`).subscribe({
         next: (progress) => {
-          consecutiveFailures = 0;
           if (!Number.isInteger(progress?.percent) ||
             progress.percent < 0 ||
             progress.percent > 100 ||
             typeof progress.stage !== 'string' ||
             !['running', 'completed', 'failed', 'canceled'].includes(progress.status)) {
-            onProgress({ percent: 0, stage: 'Progress unavailable', status: 'running' });
-          } else {
-            onProgress(progress);
+            retry();
+            return;
           }
+          consecutiveFailures = 0;
+          lastProgress = progress;
+          onProgress(progress);
           if (active && progress?.status === 'running') {
             timer = setTimeout(poll, 400);
           }
         },
         error: () => {
-          retryOrStop();
+          retry();
         },
       });
     };

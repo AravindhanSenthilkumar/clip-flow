@@ -7,7 +7,7 @@ An Angular + FastAPI desktop-local workflow for turning authorized video sources
 - Accepts a local video file or a YouTube URL. YouTube downloads require an explicit rights confirmation and use yt-dlp without browser cookies.
 - Uses FFprobe to inspect the source and FFmpeg to render individual 1080 × 1920 VP9/WebM YouTube Shorts and H.264/MP4 Instagram Reels.
 - Choose the source video and Short count on the timing step. Set start/end times and preview each Short on the details step. Add or delete Shorts (up to 20) and independent Reel ranges (up to 20). Adding a Short evenly repartitions the source across Shorts; newly added Reel ranges default to the first 30 seconds and can be edited. Reels are optional.
-- Lets you configure timing, title, description, tags, and scheduled publish time per clip. Uploads default to gaming category, private visibility, and not made for kids; English (India) metadata and the game title are applied automatically.
+- Lets you configure timing, title, description, tags, and optional scheduled publish time per clip. Shorts without a scheduled time upload with public visibility; scheduled Shorts upload as private until their publish time. Uploads use the gaming category and are not made for kids; English (India) metadata and the game title are applied automatically.
 - Uploads through YouTube Data API v3 after Google OAuth consent.
 
 YouTube Data API does not provide video file downloads. Only download or upload material you own or are authorized to use. The API has quota limits; uploads consume quota, so the number of daily uploads depends on the quota granted to your Google Cloud project.
@@ -66,7 +66,7 @@ Open <http://localhost:4200>. The Angular dev server proxies `/api` requests to 
 
 - Source and rendered media are stored under `backend/data/`; remove individual projects there when you no longer need them.
 - Google OAuth must be configured before YouTube upload is enabled.
-- The app uses private visibility by default. Scheduled uploads are submitted as private with the selected publish time.
+- Shorts without a scheduled publish time are uploaded as public. Scheduled Shorts are submitted as private with the selected publish time.
 - Upload metadata automatically uses the Gaming category, English (India) title/description metadata language, not-made-for-kids audience, and Grand Theft Auto VI as an additional tag.
 - YouTube Data API uploads cannot set the Studio spoken-video-language field (`defaultAudioLanguage`), recording location, or a dedicated game-title field. The API-supported `defaultLanguage` setting applies to title/description metadata; add Chennai as the recording location manually in YouTube Studio. Grand Theft Auto VI is included as a tag, not as the dedicated game-title field.
 - If `logo.png` is present beside this README, it is overlaid at the same size and offset as in the original Python workflow.

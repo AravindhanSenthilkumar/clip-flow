@@ -63,7 +63,6 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 YOUTUBE_UPLOAD_DEFAULTS = {
     "category_id": "20",
     "made_for_kids": False,
-    "privacy_status": "private",
     "metadata_language": "en-IN",
     "game_title_tag": "Grand Theft Auto VI",
 }
@@ -572,6 +571,7 @@ def download_youtube_source(request: YoutubeSourceRequest) -> dict[str, object]:
 
     download_id = uuid.uuid4().hex
     download_dir = SOURCE_DIR / download_id
+
     options = {
         "format": "bestvideo*+bestaudio/best",
         "outtmpl": str(download_dir / "source.%(ext)s"),
@@ -896,7 +896,7 @@ def upload_short(request: YoutubeUploadRequest) -> dict[str, str]:
             },
         },
         "status": {
-            "privacyStatus": YOUTUBE_UPLOAD_DEFAULTS["privacy_status"],
+            "privacyStatus": "private" if request.publishAt is not None else "public",
             "selfDeclaredMadeForKids": YOUTUBE_UPLOAD_DEFAULTS["made_for_kids"],
         },
     }
