@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Builds and registers the native macOS Clipflow.app bundle with high-resolution .icns branding.
-Self-contained inside desktop/ folder.
+Builds, signs, and registers the native macOS Clipflow.app bundle with high-resolution .icns branding.
+Self-contained inside desktop/ folder, and reinstalls on the user's Desktop.
 """
 import os
 import shutil
@@ -14,6 +14,16 @@ def main():
     app_path = os.path.join(desktop_dir, 'Clipflow.app')
     icon_path = os.path.join(desktop_dir, 'Clipflow.icns')
     logo_path = os.path.join(project_dir, 'logo.png')
+    electron_bin = os.path.join(desktop_dir, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron')
+
+    # Ensure Electron runtime is present
+    if not os.path.exists(electron_bin):
+        print("Restoring Electron runtime in node_modules/electron...")
+        install_js = os.path.join(desktop_dir, 'node_modules', 'electron', 'install.js')
+        if os.path.exists(install_js):
+            subprocess.run(['node', install_js], cwd=desktop_dir, check=True)
+        else:
+            subprocess.run(['npm', 'install'], cwd=desktop_dir, check=True)
 
     # Generate Clipflow.icns if needed
     if not os.path.exists(icon_path) and os.path.exists(logo_path):
@@ -70,7 +80,7 @@ def main():
     with open(os.path.join(contents_dir, 'PkgInfo'), 'w') as f:
         f.write('APPL????')
 
-    # Create executable launcher
+    # Create executable launcher with self-healing checks
     launcher_path = os.path.join(macos_dir, 'Clipflow')
     launcher_code = f'''#!/bin/bash
 set -euo pipefail
@@ -91,7 +101,14 @@ cd "$DESKTOP_DIR"
 
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-exec env -u ELECTRON_RUN_AS_NODE "$DESKTOP_DIR/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" "$DESKTOP_DIR" "$@"
+ELECTRON_BIN="$DESKTOP_DIR/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+if [ ! -f "$ELECTRON_BIN" ]; then
+  if [ -f "$DESKTOP_DIR/node_modules/electron/install.js" ]; then
+    node "$DESKTOP_DIR/node_modules/electron/install.js"
+  fi
+fi
+
+exec env -u ELECTRON_RUN_AS_NODE "$ELECTRON_BIN" "$DESKTOP_DIR" "$@"
 '''
 
     with open(launcher_path, 'w') as f:
@@ -109,7 +126,7 @@ exec env -u ELECTRON_RUN_AS_NODE "$DESKTOP_DIR/node_modules/electron/dist/Electr
 
     print(f"Created and registered {app_path}")
 
-    # Update Desktop copy for 1-click convenience
+    # Reinstall on Desktop
     desktop_app = os.path.expanduser('~/Desktop/Clipflow.app')
     if os.path.exists(desktop_app):
         if os.path.islink(desktop_app):
@@ -117,10 +134,12 @@ exec env -u ELECTRON_RUN_AS_NODE "$DESKTOP_DIR/node_modules/electron/dist/Electr
         else:
             shutil.rmtree(desktop_app)
     shutil.copytree(app_path, desktop_app, symlinks=True)
+    subprocess.run(['codesign', '--force', '--deep', '--sign', '-', desktop_app], check=True)
+    subprocess.run(['touch', desktop_app], check=True)
     if os.path.exists(lsregister):
         subprocess.run([lsregister, '-f', desktop_app], check=True)
 
-    print(f"Updated Desktop application at {desktop_app}")
+    print(f"Reinstalled on user Desktop at {desktop_app}")
 
 if __name__ == '__main__':
     main()
