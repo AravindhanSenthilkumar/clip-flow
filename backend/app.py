@@ -843,16 +843,40 @@ def generate_ai_metadata(request: AiMetadataRequest) -> AiMetadataResponse:
         logger.error("Failed to initialize Gemini client: %s", err)
         raise HTTPException(status_code=500, detail=f"Could not initialize AI client: {err}")
 
-    prompt = f"""
-You are an expert short-form video strategist analyzing video footage for YouTube Shorts and Instagram Reels. 
-The attached image is a storyboard grid. The clip is {clip_duration:.1f} seconds long.
+    prompt = f"""You are an elite short-form video strategist, SEO expert, and copywriter analyzing video footage for YouTube Shorts and Instagram Reels. 
+The attached image is a storyboard grid showing frames from the video clip. The clip is {clip_duration:.1f} seconds long.
 
-Provide the following exactly in this format:
+CRITICAL INSTRUCTIONS & WORD COUNT REQUIREMENTS:
+1. TITLE:
+   - Provide an attention-grabbing, viral YouTube title under 60 characters.
 
-TITLE: <best, most click-worthy YouTube title under 60 characters>
-DESCRIPTION: <A compelling YouTube description with a hook and 'Subscribe' CTA>
-TAGS: <up to 30 highly relevant YouTube SEO tags, comma-separated>
-CAPTION: <An engaging Instagram Reels caption with a hook, a 'Follow' CTA, and 5-8 relevant hashtags>
+2. DESCRIPTION (MANDATORY: MINIMUM 200 WORDS):
+   - You MUST write a detailed, compelling YouTube Shorts description of AT LEAST 200 words (aim for 220 to 350 words).
+   - Structure it with:
+     * A strong, intriguing opening hook.
+     * In-depth narrative context and detailed breakdown of what happens in the video (scene-by-scene highlights, key moments, action breakdown, technique or gameplay analysis).
+     * Thought-provoking discussion questions to boost viewer comments.
+     * Strong call-to-action encouraging viewers to like, share, and Subscribe for more content.
+   - Do NOT write a short summary. It MUST contain at least 200 words.
+
+3. TAGS:
+   - Up to 20 highly relevant, comma-separated SEO keywords (no '#' symbols).
+
+4. CAPTION (MANDATORY: MINIMUM 200 WORDS):
+   - You MUST write a rich, immersive Instagram Reels caption of AT LEAST 200 words (aim for 200 to 250 words, strictly under 2,000 characters to comply with Instagram's 2,200 character limit).
+   - Structure it with:
+     * A scroll-stopping opening hook sentence.
+     * Detailed storytelling describing the moment, backstory, emotional impact, and excitement of the scene.
+     * Engaging questions asking followers for their opinions, tips, or reactions in the comments.
+     * A clear 'Follow for daily content' call-to-action.
+     * 5 to 8 high-traffic relevant hashtags at the very end.
+   - Do NOT write a short caption. It MUST contain at least 200 words.
+
+OUTPUT FORMAT (Keep this exact format with headers):
+TITLE: <title under 60 characters>
+DESCRIPTION: <in-depth description of at least 200 words>
+TAGS: <comma-separated tags>
+CAPTION: <engaging caption of at least 200 words, including hashtags>
 """
 
     uploaded_file = None

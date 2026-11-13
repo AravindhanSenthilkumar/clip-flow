@@ -62,6 +62,28 @@ Follow for more content! #speedrun
         self.assertEqual(result["tags"], "json, test, tags")
         self.assertEqual(result["caption"], "JSON Reel Caption #test")
 
+    def test_parse_ai_metadata_200_plus_words(self):
+        long_desc = " ".join([f"detail_word_{i}" for i in range(220)])
+        long_caption = " ".join([f"caption_word_{i}" for i in range(210)])
+        sample_text = f"""
+TITLE: Unbelievable Pro Play in Seconds!
+
+DESCRIPTION:
+Get ready for an insane breakdown! {long_desc}
+Make sure to smash that Subscribe button for daily gaming highlights!
+
+TAGS: gaming, viral, shorts, proplay, highlights
+
+CAPTION:
+You won't believe what happened next! {long_caption}
+Drop your thoughts in the comments below and follow @clipflow for more! #gaming #viral #reels
+"""
+        result = _parse_ai_metadata(sample_text)
+        self.assertEqual(result["title"], "Unbelievable Pro Play in Seconds!")
+        self.assertGreaterEqual(len(result["description"].split()), 220)
+        self.assertGreaterEqual(len(result["caption"].split()), 210)
+        self.assertIn("gaming, viral, shorts", result["tags"])
+
     def test_endpoint_missing_source_returns_404(self):
         response = self.client.post(
             "/api/ai/metadata",

@@ -279,8 +279,8 @@
                   </div>
 
                   <div class="form-field">
-                    <label [for]="'desc-' + clip.id">Description <span>optional</span></label>
-                    <textarea [id]="'desc-' + clip.id" rows="2" maxlength="5000" [(ngModel)]="clip.description"
+                    <label [for]="'desc-' + clip.id">Description <span>optional · {{ clip.description.length }}/5000</span></label>
+                    <textarea [id]="'desc-' + clip.id" rows="5" maxlength="5000" [(ngModel)]="clip.description"
                       placeholder="What should viewers know?"></textarea>
                   </div>
 
@@ -477,7 +477,7 @@
                   <div class="form-field">
                     <label [for]="'reel-caption-' + reel.id">caption <span>optional · {{ reel.caption.length
                         }}/2200</span></label>
-                    <textarea [id]="'reel-caption-' + reel.id" rows="3" maxlength="2200" [(ngModel)]="reel.caption"
+                    <textarea [id]="'reel-caption-' + reel.id" rows="5" maxlength="2200" [(ngModel)]="reel.caption"
                       (ngModelChange)="onInstagramPublishOptionsChanged(reel)"
                       placeholder="Add a caption and hashtags"></textarea>
                   </div>
