@@ -1,0 +1,10 @@
+/backend/.env
+/key/key.json
+/key/instagram_api_token.txt
+/key/instagram_api_token.json
+node_modules
+desktop/node_modules
+desktop/dist
+Clipflow.app
+desktop/Clipflow.app
+*.icns

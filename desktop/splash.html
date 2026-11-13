@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Clipflow</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      background: #fbfcf9;
+      color: #2b3323;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      -webkit-app-region: drag;
+      border: 1px solid rgba(85, 102, 63, 0.15);
+      border-radius: 16px;
+    }
+    .splash-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    .logo-badge {
+      width: 70px;
+      height: 70px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #44542d 0%, #2f3b1e 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 24px rgba(47, 59, 30, 0.22);
+      color: #fff;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.04em;
+    }
+    .title-group {
+      text-align: center;
+    }
+    .app-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #2b3323;
+    }
+    .app-subtitle {
+      font-size: 11px;
+      font-weight: 600;
+      color: #717a65;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      margin-top: 3px;
+    }
+    .spinner-wrap {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(85, 102, 63, 0.2);
+      border-top-color: #55663f;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    .status-text {
+      font-size: 11px;
+      color: #7a856f;
+      min-width: 190px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="splash-container">
+    <div class="logo-badge">CF</div>
+    <div class="title-group">
+      <div class="app-title">Clipflow</div>
+      <div class="app-subtitle">Studio Desktop</div>
+    </div>
+    <div class="spinner-wrap">
+      <div class="spinner"></div>
+      <div class="status-text" id="status-label">Initializing media engine…</div>
+    </div>
+  </div>
+
+  <script>
+    if (window.splashApi && typeof window.splashApi.onStatusUpdate === 'function') {
+      window.splashApi.onStatusUpdate((text) => {
+        const el = document.getElementById('status-label');
+        if (el) el.textContent = text;
+      });
+    }
+  </script>
+</body>
+</html>

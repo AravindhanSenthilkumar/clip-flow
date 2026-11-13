@@ -90,7 +90,7 @@ if [ ! -x "$PYTHON" ]; then
   fi
 fi
 
-if ! "$PYTHON" -c 'import fastapi, uvicorn, multipart, yt_dlp, dotenv, google.auth, google_auth_oauthlib, googleapiclient' >/dev/null 2>&1; then
+if ! "$PYTHON" -c 'import fastapi, uvicorn, multipart, yt_dlp, dotenv, requests, cloudinary, google.auth, google_auth_oauthlib, googleapiclient, google.genai' >/dev/null 2>&1; then
   echo "Installing Python backend dependencies..."
   if ! "$PYTHON" -m pip install -r "$REQUIREMENTS"; then
     echo "Python dependencies could not be installed. Check your internet connection and try again."

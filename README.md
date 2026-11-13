@@ -1,14 +1,14 @@
 # Clipflow Studio
 
-An Angular + FastAPI desktop-local workflow for turning authorized video sources into vertical videos. It follows the six supplied wireframes: choose a source, set the Short count and time ranges, enter per-Short metadata, then render and upload.
+An Angular + FastAPI desktop-local workflow for turning authorized video sources into vertical videos. It follows a streamlined workflow: choose a source, set and generate individual Shorts and Reels with per-card timing and metadata, then render and publish.
 
 ## What it does
 
 - Accepts a local video file or a YouTube URL. YouTube downloads require an explicit rights confirmation and use yt-dlp without browser cookies.
 - Uses FFprobe to inspect the source and FFmpeg to render individual 1080 × 1920 VP9/WebM YouTube Shorts and H.264/MP4 Instagram Reels.
-- Choose the source video and Short count on the timing step. Set start/end times and preview each Short on the details step. Add or delete Shorts (up to 20) and independent Reel ranges (up to 20). Adding a Short evenly repartitions the source across Shorts; newly added Reel ranges default to the first 30 seconds and can be edited. Reels are optional.
+- On the clips page, configure YouTube Shorts (top container) and Instagram Reels (bottom container). Each card features synchronized start/end sliders and seconds inputs, live preview, and a Generate button. Clicking Generate transitions the card to its details view (title, description, tags, publish time for Shorts; caption and share-to-feed for Reels) with an inline video preview. Add or delete Shorts (up to 20) and independent Reels (up to 20). Reels are optional.
 - Lets you configure timing, title, description, tags, and optional scheduled publish time per clip. Shorts without a scheduled time upload with public visibility; scheduled Shorts upload as private until their publish time. Uploads use the gaming category and are not made for kids; English (India) metadata and the game title are applied automatically.
-- Uploads through YouTube Data API v3 after Google OAuth consent.
+- Uploads YouTube Shorts through YouTube Data API v3 after Google OAuth consent and publishes Instagram Reels through the Instagram Graph API.
 
 YouTube Data API does not provide video file downloads. Only download or upload material you own or are authorized to use. The API has quota limits; uploads consume quota, so the number of daily uploads depends on the quota granted to your Google Cloud project.
 
@@ -25,19 +25,76 @@ YouTube Data API does not provide video file downloads. Only download or upload 
 2. Configure the OAuth consent screen and create an OAuth **Desktop app** client.
 3. Keep the downloaded OAuth JSON in the project’s `key/` folder (or another private location).
 4. Use `http://127.0.0.1:8000/api/youtube/oauth/callback` as the local OAuth callback URI.
-5. In `backend/.env`, set `YOUTUBE_CLIENT_SECRETS_FILE` to the JSON file path, relative to `backend/` or absolute. The default without this setting is `backend/client_secrets.json`.
+5. Put the Google OAuth client JSON under the `youtube_config` key in the private `key/key.json` file. Clipflow reads `youtube_config.installed` or `youtube_config.web`. The default path is `key/key.json`; set `YOUTUBE_CONFIG_FILE` in `backend/.env` to use another path. The earlier standalone OAuth JSON format remains supported through `YOUTUBE_CLIENT_SECRETS_FILE` when `key/key.json` is not present.
 
 The app stores the granted token in `backend/data/youtube-token.json`, which is ignored by Git. Never publish either OAuth file.
 
-## Prepare an Instagram Reel for manual upload
+## Configure Instagram Reel publishing
 
-The app does not connect to Instagram or use Instagram credentials. Add one or more Reel time ranges in the details step; during the final step, the app renders each as a separate vertical MP4 into `backend/data/instagram-reels/` while it uploads the YouTube Shorts. Download each file from the final page or open that folder and upload the videos manually in Instagram.
+Reels use the official Instagram Graph API flow from `media/upload_reels.py`: Clipflow uploads each rendered MP4 to Cloudinary temporarily, creates a Reel container with its caption and `share_to_feed` setting, polls Instagram processing, and publishes the container. The local rendered MP4 remains in `backend/data/instagram-reels/`.
+
+1. Configure a professional Instagram Business or Creator account linked to a Facebook Page, and create a Facebook user access token with `instagram_basic`, `instagram_content_publish`, `pages_show_list`, and `pages_read_engagement`.
+2. The private `key/key.json` file can hold Instagram, Cloudinary, and YouTube settings together. Clipflow reads `instagram_config.account_id`, `instagram_config.access_token`, and `instagram_config.api_version`, along with `cloudinary_config.cloud_name`, `cloudinary_config.api_key`, and `cloudinary_config.api_secret`. Keep this file private; it is git-ignored. The older `key/instagram_api_token.json` path is still supported as a fallback if `key/key.json` is absent.
+
+   Alternatively, configure Instagram credentials in `key/instagram_api_token.txt`:
+
+   ```text
+   Instagram account id: YOUR_INSTAGRAM_ACCOUNT_ID
+   Generated token: YOUR_FACEBOOK_USER_ACCESS_TOKEN
+   ```
+
+   Or set `IG_ACCOUNT_ID` and `IG_ACCESS_TOKEN` in `backend/.env`. Instagram and Cloudinary values explicitly set in `backend/.env` take precedence over values in the JSON file.
+3. If you use `key/instagram_api_token.txt`, configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `backend/.env` (see `backend/.env.example`). These credentials are backend-only. The Cloudinary asset is public temporarily so Instagram can fetch the video; Clipflow attempts to delete it after publishing and reports if cleanup needs attention.
+4. Restart Clipflow. The details page checks the account, permissions, and Cloudinary setup before enabling Reel publishing. Each Reel has its own caption and Yes/No “Share to feed” option. After publishing, Clipflow attempts to retrieve and display a safe Instagram permalink; if that lookup fails, the publish still succeeds and the UI tells you to check your profile.
+
+Never put access tokens or Cloudinary secrets in frontend code or commit them. The reference uploader contains credential-like configuration; move the values into private configuration and rotate them if they were real credentials exposed in source control or shared copies. API publishing is subject to Meta account permissions, media requirements, and rate limits.
 
 ## Run locally
 
-### One-click launch on macOS
+### Desktop App (Electron)
 
-Double-click `Start Clipflow.command` in Finder. It starts the FastAPI backend and Angular frontend, then opens <http://localhost:4200> in your browser. On first run in a project folder, it creates `.venv` and installs the Python dependencies; it also runs `npm ci` if the frontend dependencies are missing. Internet access is needed for these first-run installs. Keep the Terminal window open while using the app; press Control-C in that window to stop the servers started by the launcher.
+All desktop app code, build utilities, and icons are organized inside the `desktop/` folder. Clipflow runs as a native desktop application where the FastAPI backend runs silently in the background as a managed sidecar process:
+
+1. **One-click native macOS app**:
+   Double-click `Clipflow.app` in Finder, in the `desktop/` folder, or from your Desktop.
+2. **One-click launch script**:
+   Double-click `Start Clipflow Desktop.command` in Finder or inside `desktop/`.
+3. **Terminal launch**:
+   ```sh
+   npm start --prefix desktop
+   # or: cd desktop && npm start
+   ```
+4. **Development mode** (with Angular dev server hot-reload on port 4200):
+   ```sh
+   npm run --prefix desktop dev
+   ```
+5. **Rebuild the macOS App Bundle**:
+   ```sh
+   npm run --prefix desktop build:mac-app
+   ```
+
+**Desktop Folder Contents (`desktop/`)**:
+- `main.js`: Electron main process with single-instance lock and native menus.
+- `backend-manager.js`: Silent sidecar manager with auto-port discovery and health checks.
+- `preload.js` & `splash-preload.js`: Secure context bridge scripts.
+- `splash.html`: Branded startup splash loading screen.
+- `Clipflow.icns`: High-resolution Apple icon bundle for Finder and Dock.
+- `build-mac-app.py`: Script to build, sign, and register `Clipflow.app`.
+- `Clipflow.app`: The double-clickable native macOS app.
+- `Start Clipflow Desktop.command`: Shell launcher.
+
+**Desktop Features & Architecture**:
+- **Silent sidecar process**: The Python backend engine starts automatically in the background without opening separate terminal windows for the user.
+- **Dynamic port conflict avoidance**: Checks port 8000; if occupied by another application, automatically finds and binds to the next available port (e.g. 8001).
+- **Single-instance locking**: Prevents multiple overlapping instances; refocuses the existing window if launched again.
+- **External OAuth delegation**: Opens Google YouTube OAuth in the system's default browser (Safari, Chrome, etc.) and seamlessly detects connection when returning to the app.
+- **Zero orphan processes**: Gracefully handles `SIGTERM` and `SIGKILL` on window close or system shutdown to guarantee no lingering background processes.
+
+### Web Version (Browser)
+
+#### One-click launch on macOS
+
+Double-click `Start Clipflow.command` in Finder. It starts the FastAPI backend and Angular frontend, then opens <http://localhost:4200> in your browser. On first run in a project folder, it creates `.venv` and installs the Python dependencies; it also runs `npm ci` if the frontend dependencies are missing. Keep the Terminal window open while using the app; press Control-C in that window to stop the servers started by the launcher.
 
 The launcher uses the project-local `.venv` and `frontend/node_modules`, so it works when the complete project folder is moved to another path. It checks for existing Clipflow servers and reuses them instead of starting duplicates.
 

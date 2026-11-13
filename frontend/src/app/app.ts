@@ -12,6 +12,13 @@ interface Source {
   previewUrl: string;
 }
 
+interface AiMetadataResponse {
+  title: string;
+  description: string;
+  tags: string;
+  caption: string;
+}
+
 interface Clip {
   id: number;
   start: number;
@@ -21,6 +28,8 @@ interface Clip {
   description: string;
   tags: string;
   publishAt: string;
+  generated: boolean;
+  aiLoading: boolean;
   state: 'ready' | 'rendering';
   youtubeState: 'ready' | 'uploading' | 'uploaded' | 'failed';
   progressId: string;
@@ -36,11 +45,19 @@ interface InstagramReel {
   start: number;
   end: number;
   previewTime: number;
-  state: 'waiting' | 'rendering' | 'ready' | 'failed' | 'canceled';
+  caption: string;
+  shareToFeed: boolean;
+  generated: boolean;
+  aiLoading: boolean;
+  state: 'waiting' | 'rendering' | 'uploading' | 'uploaded' | 'failed' | 'canceled';
   progressId: string;
   progressPercent: number;
   progressStage: string;
   error?: string;
+  mediaId?: string;
+  permalink?: string;
+  permalinkWarning?: boolean;
+  cleanupWarning?: boolean;
   renderedId?: string;
   fileName?: string;
   folder?: string;
@@ -57,6 +74,22 @@ interface RenderedClip {
 interface UploadResult {
   videoId: string;
   url: string;
+}
+
+interface InstagramUploadResult {
+  mediaId: string;
+  cleanupWarning: boolean;
+  permalink?: string | null;
+  permalinkWarning?: boolean;
+}
+
+interface InstagramStatus {
+  configured: boolean;
+  accountConnected: boolean;
+  connected: boolean;
+  hostingConfigured: boolean;
+  username?: string;
+  error?: string;
 }
 
 interface ApiValidationIssue {
@@ -98,11 +131,17 @@ export class App implements OnInit {
   clipCount = 3;
   resizeMode: 'crop' | 'fit' = 'crop';
   currentTime = 0;
-  step: 1 | 2 | 3 | 4 = 1;
+  step: 1 | 2 | 3 = 1;
   busy = false;
   connectingYoutube = false;
   youtubeConnected = false;
   youtubeConfigured = false;
+  instagramConnected = false;
+  instagramAccountConnected = false;
+  instagramConfigured = false;
+  instagramHostingConfigured = false;
+  instagramUsername = '';
+  instagramError = '';
   reels: InstagramReel[] = [];
   message = '';
   messageType: 'error' | 'success' | 'info' = 'info';
@@ -133,11 +172,13 @@ export class App implements OnInit {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
     this.refreshYoutubeStatus();
+    this.refreshInstagramStatus();
   }
 
   @HostListener('window:focus')
   onWindowFocus(): void {
     this.refreshYoutubeStatus();
+    this.refreshInstagramStatus();
   }
 
   @HostListener('window:beforeunload', ['$event'])
@@ -177,7 +218,7 @@ export class App implements OnInit {
 
   @HostListener('window:popstate')
   onBrowserBack(): void {
-    if (this.step !== 4 || this.cancelDialogOpen) {
+    if (this.step !== 3 || this.cancelDialogOpen) {
       return;
     }
     window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -200,7 +241,7 @@ export class App implements OnInit {
       const progressIds = this.busy
         ? [
             ...this.clips.filter((clip) => clip.youtubeState !== 'uploaded').map((clip) => clip.progressId),
-            ...this.reels.filter((reel) => reel.state !== 'ready').map((reel) => reel.progressId),
+            ...this.reels.filter((reel) => reel.state !== 'uploaded').map((reel) => reel.progressId),
           ]
         : [];
       this.publishCancelled = operationInProgress;
@@ -209,12 +250,12 @@ export class App implements OnInit {
       }
       this.publishNavigationGuard = false;
       this.publishDiscarded = operationInProgress;
-      this.setStep(3);
+      this.setStep(2);
       this.cancelDialogOpen = false;
       this.showMessage(
         operationInProgress
           ? 'Publishing canceled. An upload chunk already in progress may finish, but no further items will start.'
-          : 'Returned to Add details.',
+          : 'Returned to Set your clips.',
         'info',
       );
     } catch (error) {
@@ -246,7 +287,7 @@ export class App implements OnInit {
       resizeMode: this.resizeMode,
       progressIds: [
         ...this.clips.filter((clip) => clip.youtubeState !== 'uploaded').map((clip) => clip.progressId),
-        ...this.reels.filter((reel) => reel.state !== 'ready').map((reel) => reel.progressId),
+        ...this.reels.filter((reel) => reel.state !== 'uploaded').map((reel) => reel.progressId),
       ],
       savedAt: Date.now(),
     };
@@ -279,21 +320,25 @@ export class App implements OnInit {
     this.clips = parsed.clips.map((clip) => ({
       ...clip,
       previewTime: clip.start,
+      generated: true,
       state: 'ready',
       youtubeState: clip.youtubeState === 'uploaded' ? 'uploaded' : 'ready',
       progressStage: clip.youtubeState === 'uploaded' ? 'Uploaded' : 'Canceled',
     }));
     this.reels = parsed.reels.map((reel) => ({
       ...reel,
+      caption: typeof reel.caption === 'string' ? reel.caption : '',
+      shareToFeed: typeof reel.shareToFeed === 'boolean' ? reel.shareToFeed : true,
       previewTime: reel.start,
-      state: reel.state === 'ready' ? 'ready' : reel.renderedId ? 'ready' : 'waiting',
-      progressStage: reel.state === 'ready' || reel.renderedId ? 'Ready' : 'Canceled',
+      generated: true,
+      state: reel.state === 'uploaded' ? 'uploaded' : reel.renderedId ? 'waiting' : 'waiting',
+      progressStage: reel.state === 'uploaded' ? 'Published to Instagram' : reel.renderedId ? 'Ready to retry' : 'Canceled',
     }));
     this.clipCount = parsed.clipCount;
-    this.resizeMode = parsed.resizeMode;
+    this.resizeMode = 'crop';
     this.completedCount = this.clips.filter((clip) => clip.youtubeState === 'uploaded').length +
-      this.reels.filter((reel) => reel.state === 'ready').length;
-    this.setStep(3);
+      this.reels.filter((reel) => reel.state === 'uploaded').length;
+    this.setStep(2);
     this.busy = false;
     this.publishNavigationGuard = false;
     this.publishDiscarded = false;
@@ -301,11 +346,11 @@ export class App implements OnInit {
     if (parsed.progressIds.length) {
       this.http.post<{ cancelled: number }>('/api/tasks/cancel', { progressIds: parsed.progressIds }).subscribe({
         next: () => this.showMessage(
-          'Publishing was stopped and your details were restored. Check YouTube before retrying an upload that was in progress.',
+          'Publishing was stopped and your details were restored. Check YouTube and Instagram before retrying an upload that was in progress.',
           'info',
         ),
         error: () => this.showMessage(
-          'Your details were restored, but the backend could not confirm cancellation. Check YouTube and backend status before retrying.',
+          'Your details were restored, but the backend could not confirm cancellation. Check YouTube, Instagram, and backend status before retrying.',
           'error',
         ),
       });
@@ -338,6 +383,8 @@ export class App implements OnInit {
         Number.isInteger(reel.id) &&
         Number.isFinite(reel.start) &&
         Number.isFinite(reel.end) &&
+        (reel.caption === undefined || typeof reel.caption === 'string') &&
+        (reel.shareToFeed === undefined || typeof reel.shareToFeed === 'boolean') &&
         /^[a-f0-9]{32}$/.test(reel.progressId)) &&
       Number.isInteger(snapshot.clipCount) &&
       (snapshot.resizeMode === 'crop' || snapshot.resizeMode === 'fit') &&
@@ -358,7 +405,7 @@ export class App implements OnInit {
       return false;
     }
     const duration = this.source.duration;
-    return this.clips.length > 0 && this.clips.every((clip) =>
+    return this.clips.every((clip) =>
       !this.timingError(clip, duration) &&
       clip.title.trim().length > 0 &&
       clip.title.trim().length <= 100 &&
@@ -367,7 +414,191 @@ export class App implements OnInit {
   }
 
   get validClips(): boolean {
-    return this.validTimings && this.validInstagramRanges;
+    return this.canPublish;
+  }
+
+  get allGenerated(): boolean {
+    if (this.clips.length === 0 && this.reels.length === 0) {
+      return false;
+    }
+    const clipsGenerated = this.clips.every((clip) => clip.generated);
+    const reelsGenerated = this.reels.every((reel) => reel.generated);
+    return clipsGenerated && reelsGenerated;
+  }
+
+  get anyAiLoading(): boolean {
+    return this.clips.some((c) => c.aiLoading) || this.reels.some((r) => r.aiLoading);
+  }
+
+  get canPublish(): boolean {
+    if (this.busy || !this.source || this.anyAiLoading) {
+      return false;
+    }
+    if (this.clips.length === 0 && this.reels.length === 0) {
+      return false;
+    }
+    if (!this.allGenerated) {
+      return false;
+    }
+    if (!this.validTimings || !this.validInstagramRanges) {
+      return false;
+    }
+    if (this.clips.length > 0 && !this.youtubeConnected) {
+      return false;
+    }
+    if (this.reels.length > 0 && (!this.instagramAccountConnected || !this.instagramHostingConfigured)) {
+      return false;
+    }
+    return true;
+  }
+
+  get publishDisabledReason(): string {
+    if (!this.source) {
+      return 'Choose a source video first.';
+    }
+    if (this.anyAiLoading) {
+      return 'AI metadata generation is in progress. Please wait…';
+    }
+    if (this.clips.length === 0 && this.reels.length === 0) {
+      return 'Add at least one YouTube Short or Instagram Reel.';
+    }
+    const ungeneratedShorts = this.clips.filter((c) => !c.generated).length;
+    const ungeneratedReels = this.reels.filter((r) => !r.generated).length;
+    if (ungeneratedShorts > 0 || ungeneratedReels > 0) {
+      const parts: string[] = [];
+      if (ungeneratedShorts > 0) {
+        parts.push(`${ungeneratedShorts} Short${ungeneratedShorts > 1 ? 's' : ''}`);
+      }
+      if (ungeneratedReels > 0) {
+        parts.push(`${ungeneratedReels} Reel${ungeneratedReels > 1 ? 's' : ''}`);
+      }
+      return `Click "Generate" on ${parts.join(' and ')} to finalize timing.`;
+    }
+    const untitledShorts = this.clips.filter((c) => !c.title.trim()).length;
+    if (untitledShorts > 0) {
+      return 'Enter a title for each YouTube Short.';
+    }
+    if (!this.validTimings) {
+      return 'Check each Short for timing or scheduling errors.';
+    }
+    if (!this.validInstagramRanges) {
+      return 'Check each Instagram Reel range (must be 3s to 15min).';
+    }
+    if (this.clips.length > 0 && !this.youtubeConnected) {
+      return 'Connect your YouTube account before uploading.';
+    }
+    if (this.reels.length > 0 && !this.instagramAccountConnected) {
+      return 'Connect your Instagram account before publishing.';
+    }
+    if (this.reels.length > 0 && !this.instagramHostingConfigured) {
+      return 'Configure Cloudinary temporary hosting for Instagram Reels.';
+    }
+    return '';
+  }
+
+  async generateClip(clip: Clip): Promise<void> {
+    if (!this.source) {
+      return;
+    }
+    const err = this.timingError(clip, this.source.duration);
+    if (err) {
+      this.showMessage(err, 'error');
+      this.changeDetector.markForCheck();
+      return;
+    }
+
+    clip.aiLoading = true;
+    this.showMessage(`Analyzing Short ${clip.id} video with AI…`, 'info');
+    this.changeDetector.markForCheck();
+    try {
+      const metadata = await firstValueFrom(
+        this.http.post<AiMetadataResponse>('/api/ai/metadata', {
+          sourceId: this.source.id,
+          start: clip.start,
+          end: clip.end,
+          clipType: 'short',
+        }),
+      );
+      if (metadata.title) {
+        clip.title = metadata.title;
+      }
+      if (metadata.description) {
+        clip.description = metadata.description;
+      }
+      if (metadata.tags) {
+        clip.tags = metadata.tags;
+      }
+      clip.generated = true;
+      this.showMessage(`AI generated title, description, and tags for Short ${clip.id}.`, 'success');
+    } catch (error) {
+      const message = this.errorText(error as HttpErrorResponse);
+      this.showMessage(`AI generation for Short ${clip.id} failed (${message}). You can edit details manually.`, 'error');
+      if (!clip.title.trim()) {
+        clip.title = `Short ${clip.id}`;
+      }
+      clip.generated = true;
+    } finally {
+      clip.aiLoading = false;
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  editClipTiming(clip: Clip): void {
+    clip.generated = false;
+    this.changeDetector.markForCheck();
+  }
+
+  async regenerateClipWithAi(clip: Clip): Promise<void> {
+    clip.generated = false;
+    await this.generateClip(clip);
+  }
+
+  async generateReel(reel: InstagramReel): Promise<void> {
+    if (!this.source) {
+      return;
+    }
+    const err = this.instagramRangeError(reel);
+    if (err) {
+      this.showMessage(err, 'error');
+      this.changeDetector.markForCheck();
+      return;
+    }
+
+    reel.aiLoading = true;
+    this.showMessage(`Analyzing Reel ${reel.id} video with AI…`, 'info');
+    this.changeDetector.markForCheck();
+    try {
+      const metadata = await firstValueFrom(
+        this.http.post<AiMetadataResponse>('/api/ai/metadata', {
+          sourceId: this.source.id,
+          start: reel.start,
+          end: reel.end,
+          clipType: 'reel',
+        }),
+      );
+      if (metadata.caption) {
+        reel.caption = metadata.caption;
+      }
+      reel.generated = true;
+      this.showMessage(`AI generated caption for Reel ${reel.id}.`, 'success');
+    } catch (error) {
+      const message = this.errorText(error as HttpErrorResponse);
+      this.showMessage(`AI generation for Reel ${reel.id} failed (${message}). You can enter caption manually.`, 'error');
+      reel.generated = true;
+    } finally {
+      reel.aiLoading = false;
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  editReelTiming(reel: InstagramReel): void {
+    reel.generated = false;
+    this.changeDetector.markForCheck();
+  }
+
+  async regenerateReelWithAi(reel: InstagramReel): Promise<void> {
+    reel.generated = false;
+    await this.generateReel(reel);
   }
 
   get validInstagramRanges(): boolean {
@@ -380,20 +611,17 @@ export class App implements OnInit {
   }
 
   get allUploadsComplete(): boolean {
-    return this.clips.length > 0 &&
+    return this.clips.length + this.reels.length > 0 &&
       this.clips.every((clip) => clip.youtubeState === 'uploaded') &&
-      this.reels.every((reel) => reel.state === 'ready');
+      this.reels.every((reel) => reel.state === 'uploaded');
   }
 
   get overallProgressPercent(): number {
-    if (!this.clips.length) {
-      return 0;
-    }
     const itemProgress = this.clips.map((clip) =>
       clip.youtubeState === 'uploaded' || clip.youtubeState === 'failed' ? 100 : clip.progressPercent,
     );
     itemProgress.push(...this.reels.map((reel) =>
-      reel.state === 'ready' || reel.state === 'failed' ? 100 : reel.progressPercent,
+      reel.state === 'uploaded' || reel.state === 'failed' ? 100 : reel.progressPercent,
     ));
     if (!itemProgress.length) {
       return 0;
@@ -419,6 +647,43 @@ export class App implements OnInit {
         this.youtubeConnected = false;
         this.youtubeConfigured = false;
         this.showMessage('Could not check YouTube connection. Confirm the backend is running, then retry.', 'error');
+        this.changeDetector.markForCheck();
+      },
+    });
+  }
+
+  refreshInstagramStatus(): void {
+    this.http.get<InstagramStatus>('/api/instagram/status').subscribe({
+      next: (status) => {
+        if (!status ||
+          typeof status.configured !== 'boolean' ||
+          typeof status.accountConnected !== 'boolean' ||
+          typeof status.connected !== 'boolean' ||
+          typeof status.hostingConfigured !== 'boolean') {
+          this.instagramConnected = false;
+          this.instagramAccountConnected = false;
+          this.instagramConfigured = false;
+          this.instagramHostingConfigured = false;
+          this.instagramUsername = '';
+          this.instagramError = 'The backend returned an invalid Instagram status. Restart the backend and try again.';
+          this.changeDetector.markForCheck();
+          return;
+        }
+        this.instagramConfigured = status.configured;
+        this.instagramAccountConnected = status.accountConnected;
+        this.instagramConnected = status.connected;
+        this.instagramHostingConfigured = status.hostingConfigured;
+        this.instagramUsername = typeof status.username === 'string' ? status.username : '';
+        this.instagramError = typeof status.error === 'string' ? status.error : '';
+        this.changeDetector.markForCheck();
+      },
+      error: (error: HttpErrorResponse) => {
+        this.instagramConnected = false;
+        this.instagramAccountConnected = false;
+        this.instagramConfigured = false;
+        this.instagramHostingConfigured = false;
+        this.instagramUsername = '';
+        this.instagramError = this.errorText(error, 'Could not check Instagram status.');
         this.changeDetector.markForCheck();
       },
     });
@@ -491,12 +756,13 @@ export class App implements OnInit {
           return;
         }
         this.source = source;
-        this.clipCount = 3;
-        this.clips = this.createClips(this.clipCount);
-        this.reels = [this.createReel(1)];
+        const initialDuration = Math.min(30, source.duration);
+        this.clipCount = 1;
+        this.clips = [this.createClip(1, 0, initialDuration)];
+        this.reels = [this.createReel(1, 0, initialDuration)];
         this.setStep(2);
         this.busy = false;
-        this.showMessage(`Ready to make Shorts from ${source.name}.`, 'success');
+        this.showMessage(`Ready to configure clips from ${source.name}.`, 'success');
         this.changeDetector.markForCheck();
       },
       error: (error: HttpErrorResponse) => {
@@ -514,11 +780,15 @@ export class App implements OnInit {
   }
 
   setClipCount(value: number): void {
-    const count = Math.min(20, Math.max(1, Math.floor(Number(value) || 1)));
+    const count = Math.min(20, Math.max(0, Math.floor(Number(value) || 0)));
     if (count === this.clips.length) {
       return;
     }
     this.clipCount = count;
+    if (count === 0) {
+      this.clips = [];
+      return;
+    }
     const duration = this.source?.duration ?? 60;
     const segmentLength = Math.min(60, duration / count);
     this.clips = Array.from({ length: count }, (_, index) => {
@@ -556,6 +826,8 @@ export class App implements OnInit {
       description: '',
       tags: '',
       publishAt: '',
+      generated: false,
+      aiLoading: false,
       state: 'ready',
       youtubeState: 'ready',
       progressId: this.createProgressId(),
@@ -564,12 +836,17 @@ export class App implements OnInit {
     };
   }
 
-  private createReel(id: number): InstagramReel {
+  private createReel(id: number, start: number = 0, end: number = 30): InstagramReel {
+    const duration = this.source?.duration ?? 30;
     return {
       id,
-      start: 0,
-      end: Math.min(30, this.source?.duration ?? 30),
-      previewTime: 0,
+      start: Number(start.toFixed(2)),
+      end: Number(Math.min(end, duration).toFixed(2)),
+      previewTime: Number(start.toFixed(2)),
+      caption: '',
+      shareToFeed: true,
+      generated: false,
+      aiLoading: false,
       state: 'waiting',
       progressId: this.createProgressId(),
       progressPercent: 0,
@@ -586,27 +863,21 @@ export class App implements OnInit {
       return;
     }
     const duration = this.source.duration;
-    const newCount = this.clips.length + 1;
-    this.clips = this.clips.map((clip, index) => ({
-      ...clip,
-      start: Number((duration * index / newCount).toFixed(2)),
-      end: Number((duration * (index + 1) / newCount).toFixed(2)),
-      previewTime: Number((duration * index / newCount).toFixed(2)),
-    }));
-    this.clips.push(this.createClip(
-      newCount,
-      Number((duration * (newCount - 1) / newCount).toFixed(2)),
-      Number(duration.toFixed(2)),
-    ));
+    const newId = this.clips.length + 1;
+    let start = 0;
+    if (this.clips.length > 0) {
+      const last = this.clips[this.clips.length - 1];
+      if (last.end < duration) {
+        start = Number(last.end.toFixed(2));
+      }
+    }
+    const end = Number(Math.min(duration, start + 30).toFixed(2));
+    this.clips.push(this.createClip(newId, start, end));
     this.clipCount = this.clips.length;
-    this.showMessage('The source has been split evenly across your Shorts. Review the ranges and metadata.', 'info');
+    this.changeDetector.markForCheck();
   }
 
   deleteShort(clip: Clip): void {
-    if (this.clips.length <= 1) {
-      this.showMessage('At least one YouTube Short is required.', 'info');
-      return;
-    }
     this.clips = this.clips
       .filter((item) => item !== clip)
       .map((item, index) => {
@@ -618,6 +889,7 @@ export class App implements OnInit {
         };
       });
     this.clipCount = this.clips.length;
+    this.changeDetector.markForCheck();
   }
 
   addReel(): void {
@@ -625,14 +897,28 @@ export class App implements OnInit {
       this.showMessage('You can prepare up to 20 Instagram Reels.', 'error');
       return;
     }
-    const id = this.reels.length + 1;
-    this.reels = [...this.reels, this.createReel(id)];
+    if (!this.source) {
+      return;
+    }
+    const duration = this.source.duration;
+    const newId = this.reels.length + 1;
+    let start = 0;
+    if (this.reels.length > 0) {
+      const last = this.reels[this.reels.length - 1];
+      if (last.end < duration) {
+        start = Number(last.end.toFixed(2));
+      }
+    }
+    const end = Number(Math.min(duration, start + 30).toFixed(2));
+    this.reels.push(this.createReel(newId, start, end));
+    this.changeDetector.markForCheck();
   }
 
   deleteReel(reel: InstagramReel): void {
     this.reels = this.reels
       .filter((item) => item !== reel)
       .map((item, index) => ({ ...item, id: index + 1 }));
+    this.changeDetector.markForCheck();
   }
 
   seekTo(value: number): void {
@@ -652,21 +938,38 @@ export class App implements OnInit {
   }
 
   initializeClipPreview(clip: Clip, video: HTMLVideoElement): void {
-    video.currentTime = clip.start;
-    clip.previewTime = clip.start;
+    this.seekClipPreviewTo(clip, clip.start, video);
   }
 
   onClipPreviewPlay(clip: Clip, video: HTMLVideoElement): void {
-    video.currentTime = clip.start;
-    clip.previewTime = clip.start;
+    if (video.currentTime < clip.start || video.currentTime >= clip.end) {
+      this.seekClipPreviewTo(clip, clip.start, video);
+    }
   }
 
   updateClipPreviewTime(clip: Clip, event: Event, video: HTMLVideoElement): void {
+    if (!video.paused && video.currentTime < clip.start) {
+      video.pause();
+      this.seekClipPreviewTo(clip, clip.start, video);
+      return;
+    }
     if (!video.paused && video.currentTime >= clip.end) {
       video.pause();
-      video.currentTime = clip.end;
+      this.seekClipPreviewTo(clip, clip.end, video);
     }
     clip.previewTime = video.currentTime;
+  }
+
+  private seekClipPreviewTo(clip: Clip, value: number, video: HTMLVideoElement): void {
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    const duration = this.source?.duration ?? Number.MAX_SAFE_INTEGER;
+    const start = Math.max(0, Math.min(duration, Number.isFinite(clip.start) ? clip.start : 0));
+    const end = Math.max(start, Math.min(duration, Number.isFinite(clip.end) ? clip.end : start));
+    const time = Math.max(start, Math.min(end, value));
+    video.currentTime = time;
+    clip.previewTime = time;
   }
 
   initializeReelPreview(reel: InstagramReel, video: HTMLVideoElement): void {
@@ -710,35 +1013,80 @@ export class App implements OnInit {
     if (!Number.isFinite(value)) {
       return;
     }
-    const clipLength = clip.end - clip.start;
     const selectedTime = Math.max(0, Math.min(duration, Number(value)));
     if (boundary === 'start') {
       clip.start = selectedTime;
-      if (clip.start >= clip.end) {
-        clip.end = Math.min(duration, clip.start + clipLength);
+      if (clip.start >= clip.end - 1.0) {
+        clip.end = Math.min(duration, Number((clip.start + 1.0).toFixed(2)));
         if (clip.end <= clip.start) {
-          clip.start = Math.max(0, clip.end - clipLength);
+          clip.start = Math.max(0, Number((clip.end - 1.0).toFixed(2)));
         }
       }
     } else {
       clip.end = selectedTime;
-      if (clip.end <= clip.start) {
-        clip.start = Math.max(0, clip.end - clipLength);
-        if (clip.end <= clip.start) {
-          clip.end = Math.min(duration, clip.start + clipLength);
-        }
+      if (clip.end <= clip.start + 1.0) {
+        clip.start = Math.max(0, Number((clip.end - 1.0).toFixed(2)));
       }
     }
     clip.start = Number(clip.start.toFixed(2));
     clip.end = Number(clip.end.toFixed(2));
   }
 
-  updateClipBoundaryFromInput(clip: Clip, boundary: 'start' | 'end', event: Event): void {
+  updateClipBoundaryFromInput(
+    clip: Clip,
+    boundary: 'start' | 'end',
+    event: Event,
+    video: HTMLVideoElement,
+  ): void {
+    const prevStart = clip.start;
+    const prevEnd = clip.end;
     this.updateClipBoundary(
       clip,
       boundary,
       Number((event.target as HTMLInputElement).value),
     );
+    if (clip.start !== prevStart || clip.end !== prevEnd) {
+      this.onClipSelectionChanged(clip, boundary, video);
+    }
+  }
+
+  updateClipTimeFromInput(
+    clip: Clip,
+    boundary: 'start' | 'end',
+    value: number | null | undefined,
+    video: HTMLVideoElement,
+  ): void {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const clamped = Math.max(0, Math.min(duration, Number(value)));
+    if (boundary === 'start') {
+      clip.start = Number(clamped.toFixed(2));
+    } else {
+      clip.end = Number(clamped.toFixed(2));
+    }
+    this.onClipSelectionChanged(clip, boundary, video);
+  }
+
+  private onClipSelectionChanged(
+    clip: Clip,
+    boundary: 'start' | 'end',
+    video: HTMLVideoElement,
+  ): void {
+    if (clip.youtubeState === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+    }
+    clip.renderedId = undefined;
+    clip.youtubeUrl = undefined;
+    clip.youtubeError = undefined;
+    clip.state = 'ready';
+    clip.youtubeState = 'ready';
+    clip.progressId = this.createProgressId();
+    clip.progressPercent = 0;
+    clip.progressStage = 'Waiting';
+    video.pause();
+    this.seekClipPreviewTo(clip, boundary === 'start' ? clip.start : clip.end, video);
   }
 
   updateReelBoundaryFromInput(
@@ -747,44 +1095,67 @@ export class App implements OnInit {
     event: Event,
     video: HTMLVideoElement,
   ): void {
-    const duration = this.source?.duration ?? 0;
     const value = Number((event.target as HTMLInputElement).value);
+    this.updateReelBoundary(reel, boundary, value, video);
+  }
+
+  updateReelTimeFromInput(
+    reel: InstagramReel,
+    boundary: 'start' | 'end',
+    value: number | null | undefined,
+    video: HTMLVideoElement,
+  ): void {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const clamped = Math.max(0, Math.min(duration, Number(value)));
+    if (boundary === 'start') {
+      reel.start = Number(clamped.toFixed(2));
+    } else {
+      reel.end = Number(clamped.toFixed(2));
+    }
+    this.onInstagramSelectionChanged(reel, boundary, video);
+  }
+
+  private updateReelBoundary(
+    reel: InstagramReel,
+    boundary: 'start' | 'end',
+    value: number,
+    video: HTMLVideoElement,
+  ): void {
+    const duration = this.source?.duration ?? 0;
     if (!Number.isFinite(value) || duration <= 0) {
       return;
     }
 
-    const minimumLength = Math.min(3, duration);
-    const reelLength = reel.end - reel.start;
-    const lengthToPreserve = Math.max(
-      minimumLength,
-      Number.isFinite(reelLength) ? reelLength : minimumLength,
-    );
     const selectedTime = Math.max(0, Math.min(duration, value));
     if (boundary === 'start') {
       reel.start = selectedTime;
-      if (reel.start > reel.end - minimumLength) {
-        reel.end = Math.min(duration, reel.start + lengthToPreserve);
-        if (reel.end - reel.start < minimumLength) {
-          reel.start = Math.max(0, reel.end - minimumLength);
+      if (reel.start >= reel.end - 1.0) {
+        reel.end = Math.min(duration, Number((reel.start + 1.0).toFixed(2)));
+        if (reel.end <= reel.start) {
+          reel.start = Math.max(0, Number((reel.end - 1.0).toFixed(2)));
         }
       }
     } else {
       reel.end = selectedTime;
-      if (reel.end < reel.start + minimumLength) {
-        reel.start = Math.max(0, reel.end - lengthToPreserve);
-        if (reel.end - reel.start < minimumLength) {
-          reel.end = Math.min(duration, reel.start + minimumLength);
-        }
+      if (reel.end <= reel.start + 1.0) {
+        reel.start = Math.max(0, Number((reel.end - 1.0).toFixed(2)));
       }
     }
 
     reel.start = Number(reel.start.toFixed(2));
     reel.end = Number(reel.end.toFixed(2));
-    this.onInstagramSelectionChanged(reel, video);
+    this.onInstagramSelectionChanged(reel, boundary, video);
   }
 
-  onInstagramSelectionChanged(reel: InstagramReel, video: HTMLVideoElement): void {
-    if (reel.state === 'ready') {
+  onInstagramSelectionChanged(
+    reel: InstagramReel,
+    boundary: 'start' | 'end',
+    video: HTMLVideoElement,
+  ): void {
+    if (reel.state === 'uploaded') {
       this.completedCount = Math.max(0, this.completedCount - 1);
     }
     reel.renderedId = undefined;
@@ -794,9 +1165,29 @@ export class App implements OnInit {
     reel.fileName = undefined;
     reel.folder = undefined;
     reel.downloadUrl = undefined;
+    reel.mediaId = undefined;
+    reel.permalink = undefined;
+    reel.permalinkWarning = undefined;
+    reel.cleanupWarning = undefined;
     reel.state = 'waiting';
     reel.error = undefined;
-    this.seekReelPreviewTo(reel, reel.start, video);
+    video.pause();
+    this.seekReelPreviewTo(reel, boundary === 'start' ? reel.start : reel.end, video);
+  }
+
+  onInstagramPublishOptionsChanged(reel: InstagramReel): void {
+    if (reel.state === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+      reel.state = 'waiting';
+      reel.mediaId = undefined;
+      reel.permalink = undefined;
+      reel.permalinkWarning = undefined;
+      reel.cleanupWarning = undefined;
+      reel.progressId = this.createProgressId();
+      reel.progressPercent = 0;
+      reel.progressStage = 'Waiting';
+      reel.error = undefined;
+    }
   }
 
   connectYoutube(): void {
@@ -826,7 +1217,7 @@ export class App implements OnInit {
   async publishShorts(): Promise<void> {
     if (this.busy) {
       if (this.publishDiscarded) {
-        this.setStep(4);
+        this.setStep(3);
         this.publishDiscarded = false;
         this.publishNavigationGuard = true;
         window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -835,12 +1226,26 @@ export class App implements OnInit {
       }
       return;
     }
-    if (!this.source || !this.validClips) {
-      this.showMessage('Check each Short’s details and every Instagram Reel range before continuing.', 'error');
+    if (!this.source || !this.canPublish) {
+      this.showMessage(
+        this.publishDisabledReason || 'Check each Short details and every Instagram Reel range before continuing.',
+        'error',
+      );
       return;
     }
-    if (!this.youtubeConnected) {
+    if (!this.clips.length && !this.reels.length) {
+      this.showMessage('Add at least one YouTube Short or Instagram Reel before publishing.', 'error');
+      return;
+    }
+    if (this.clips.length && !this.youtubeConnected) {
       this.showMessage('Connect YouTube before publishing.', 'error');
+      return;
+    }
+    if (this.reels.length && (!this.instagramAccountConnected || !this.instagramHostingConfigured)) {
+      this.showMessage(
+        this.instagramError || 'Configure Instagram publishing before uploading Reels.',
+        'error',
+      );
       return;
     }
     this.busy = true;
@@ -853,7 +1258,7 @@ export class App implements OnInit {
       }
     }
     for (const reel of this.reels) {
-      if (reel.state !== 'ready') {
+      if (reel.state !== 'uploaded') {
         reel.progressId = this.createProgressId();
         reel.progressPercent = 0;
         reel.progressStage = 'Waiting';
@@ -861,8 +1266,8 @@ export class App implements OnInit {
     }
     this.completedCount = this.clips.reduce((count, clip) =>
       count + Number(clip.youtubeState === 'uploaded'), 0) +
-      this.reels.filter((reel) => reel.state === 'ready').length;
-    this.setStep(4);
+      this.reels.filter((reel) => reel.state === 'uploaded').length;
+    this.setStep(3);
     this.publishNavigationGuard = true;
     this.publishDiscarded = false;
     window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -962,9 +1367,11 @@ export class App implements OnInit {
       this.reels.filter((reel) => reel.state === 'failed').length;
     if (failures === 0) {
       this.showMessage(
-        this.reels.length
-          ? 'YouTube uploads are complete and all Instagram Reels are ready in their local folder.'
-          : 'YouTube uploads are complete.',
+        this.clips.length && this.reels.length
+          ? 'YouTube Shorts and Instagram Reels have been published.'
+          : this.reels.length
+            ? 'Instagram Reels have been published.'
+            : 'YouTube uploads are complete.',
         'success',
       );
     } else {
@@ -975,14 +1382,14 @@ export class App implements OnInit {
 
   private async prepareInstagramReels(): Promise<void> {
     for (const reel of this.reels) {
-      if (!this.publishCancelled && reel.state !== 'ready') {
+      if (!this.publishCancelled && reel.state !== 'uploaded') {
         await this.prepareInstagramReel(reel);
       }
     }
   }
 
   private async prepareInstagramReel(reel: InstagramReel): Promise<void> {
-    if (!this.source || reel.state === 'ready') {
+    if (!this.source || reel.state === 'uploaded') {
       return;
     }
     try {
@@ -1023,9 +1430,51 @@ export class App implements OnInit {
         reel.downloadUrl = rendered.downloadUrl;
       }
 
-      reel.state = 'ready';
+      if (this.publishCancelled) {
+        reel.state = 'canceled';
+        reel.progressPercent = 100;
+        reel.progressStage = 'Canceled';
+        return;
+      }
+
+      const renderedId = reel.renderedId;
+      if (!renderedId) {
+        throw new Error('The rendered Instagram Reel is not available. Render it again.');
+      }
+      reel.progressId = this.createProgressId();
+      reel.state = 'uploading';
+      reel.progressPercent = 5;
+      reel.progressStage = 'Checking Instagram account';
+      reel.error = undefined;
+      this.changeDetector.markForCheck();
+      const stopPolling = this.startProgressPolling(reel.progressId, (progress) => {
+        reel.progressPercent = progress.percent;
+        reel.progressStage = progress.stage;
+        this.changeDetector.markForCheck();
+      });
+      let uploaded: InstagramUploadResult;
+      try {
+        uploaded = await firstValueFrom(this.http.post<InstagramUploadResult>('/api/instagram/upload', {
+          renderedId,
+          progressId: reel.progressId,
+          caption: reel.caption.trim(),
+          shareToFeed: reel.shareToFeed,
+        }));
+      } finally {
+        stopPolling();
+      }
+      if (!this.isInstagramUploadResult(uploaded)) {
+        throw new Error('Instagram returned an invalid publish response. Check your account before retrying.');
+      }
+      reel.state = 'uploaded';
+      reel.mediaId = uploaded.mediaId;
+      reel.permalink = uploaded.permalink ?? undefined;
+      reel.permalinkWarning = uploaded.permalinkWarning;
+      reel.cleanupWarning = uploaded.cleanupWarning;
       reel.progressPercent = 100;
-      reel.progressStage = 'Ready';
+      reel.progressStage = uploaded.cleanupWarning
+        ? 'Published; temporary cleanup needs attention'
+        : 'Published to Instagram';
       this.completedCount += 1;
     } catch (error) {
       if (this.publishCancelled) {
@@ -1034,10 +1483,19 @@ export class App implements OnInit {
         reel.progressStage = 'Canceled';
         reel.error = undefined;
       } else {
+        if (error instanceof HttpErrorResponse && error.status === 404) {
+          reel.renderedId = undefined;
+          reel.fileName = undefined;
+          reel.folder = undefined;
+          reel.downloadUrl = undefined;
+        }
         reel.state = 'failed';
         reel.progressPercent = 100;
         reel.progressStage = 'Failed';
-        reel.error = this.errorText(error, 'Could not prepare the Instagram Reel. Check the source range and retry.');
+        reel.error = this.errorText(
+          error,
+          'Could not publish the Instagram Reel. Check the account, permissions, and source range, then retry.',
+        );
       }
     } finally {
       this.changeDetector.markForCheck();
@@ -1065,7 +1523,11 @@ export class App implements OnInit {
           progressId: clip.progressId,
           title: clip.title.trim(),
           description: clip.description,
-          tags: clip.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
+          tags: clip.tags
+            .split(',')
+            .map((tag) => tag.trim().replace(/^#+/, ''))
+            .filter(Boolean)
+            .slice(0, 25),
           publishAt: clip.publishAt ? new Date(clip.publishAt).toISOString() : null,
         }));
       } finally {
@@ -1161,19 +1623,18 @@ export class App implements OnInit {
     void this.publishShorts();
   }
 
-  goToStep(step: 1 | 2 | 3): void {
-    const returningToTimingAfterDiscard =
-      this.busy && this.publishDiscarded && this.step === 3 && step === 2;
-    if (this.busy && !returningToTimingAfterDiscard) {
+  goToStep(step: 1 | 2): void {
+    if (this.busy && !this.publishDiscarded) {
       return;
     }
-    if (step === 1 || (step === 2 && this.source) || (step === 3 && this.source)) {
+    if (step === 1 || (step === 2 && this.source)) {
       this.setStep(step);
       this.clearMessage();
+      this.changeDetector.markForCheck();
     }
   }
 
-  private setStep(step: 1 | 2 | 3 | 4): void {
+  private setStep(step: 1 | 2 | 3): void {
     this.step = step;
     if (this.contentWrap) {
       this.contentWrap.nativeElement.scrollTop = 0;
@@ -1186,6 +1647,14 @@ export class App implements OnInit {
     const minutes = Math.floor((safeSeconds % 3600) / 60);
     const remainder = safeSeconds % 60;
     return [hours, minutes, remainder].map((part) => String(part).padStart(2, '0')).join(':');
+  }
+
+  instagramReelDisplayTitle(reel: InstagramReel): string {
+    const caption = reel.caption.trim();
+    const characters = Array.from(caption);
+    return characters.length > 60
+      ? `${characters.slice(0, 60).join('')}...`
+      : caption || `Instagram Reel ${reel.id}`;
   }
 
   publishTimeError(clip: Clip): string {
@@ -1261,6 +1730,30 @@ export class App implements OnInit {
       value.folder.length > 0 &&
       typeof value.downloadUrl === 'string' &&
       value.downloadUrl === `/api/exports/instagram-reels/${value.id}`;
+  }
+
+  private isInstagramUploadResult(value: InstagramUploadResult): boolean {
+    return !!value &&
+      typeof value.mediaId === 'string' &&
+      /^[0-9]{1,32}$/.test(value.mediaId) &&
+      typeof value.cleanupWarning === 'boolean' &&
+      (value.permalink === undefined ||
+        value.permalink === null ||
+        this.isSafeInstagramPermalink(value.permalink)) &&
+      (value.permalinkWarning === undefined || typeof value.permalinkWarning === 'boolean');
+  }
+
+  private isSafeInstagramPermalink(value: string): boolean {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' &&
+        (url.hostname === 'instagram.com' || url.hostname === 'www.instagram.com') &&
+        !url.username &&
+        !url.password &&
+        !url.port;
+    } catch {
+      return false;
+    }
   }
 
   private isSafeAuthorizationUrl(value: string): boolean {

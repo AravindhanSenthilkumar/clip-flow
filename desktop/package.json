@@ -1,0 +1,50 @@
+{
+  "name": "clipflow-desktop",
+  "version": "1.0.0",
+  "description": "Clipflow - AI-Powered Video to YouTube Shorts & Instagram Reels Desktop Application",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "build:frontend": "npm run --prefix ../frontend build",
+    "build:app": "npm run build:frontend && electron .",
+    "build:mac-app": "python3 build-mac-app.py",
+    "test:backend": "(cd .. && ./.venv/bin/python -m unittest discover -s backend -p \"test_*.py\")",
+    "check:electron": "node -e \"require('./backend-manager'); console.log('Desktop backend manager validated OK')\""
+  },
+  "author": "Clipflow",
+  "license": "Private",
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.1"
+  },
+  "build": {
+    "appId": "com.clipflow.desktop",
+    "productName": "Clipflow",
+    "copyright": "Copyright © 2026 Clipflow",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "**/*",
+      "../backend/**/*",
+      "../frontend/dist/**/*",
+      "../key/**/*",
+      "../logo.png"
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "Clipflow.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
+  }
+}
