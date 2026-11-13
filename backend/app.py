@@ -850,33 +850,33 @@ CRITICAL INSTRUCTIONS & WORD COUNT REQUIREMENTS:
 1. TITLE:
    - Provide an attention-grabbing, viral YouTube title under 60 characters.
 
-2. DESCRIPTION (MANDATORY: MINIMUM 200 WORDS):
-   - You MUST write a detailed, compelling YouTube Shorts description of AT LEAST 200 words (aim for 220 to 350 words).
+2. DESCRIPTION (MANDATORY: MINIMUM 100 WORDS):
+   - You MUST write a detailed, compelling YouTube Shorts description of AT LEAST 100 words (aim for 120 to 170 words).
    - Structure it with:
      * A strong, intriguing opening hook.
      * In-depth narrative context and detailed breakdown of what happens in the video (scene-by-scene highlights, key moments, action breakdown, technique or gameplay analysis).
      * Thought-provoking discussion questions to boost viewer comments.
      * Strong call-to-action encouraging viewers to like, share, and Subscribe for more content.
-   - Do NOT write a short summary. It MUST contain at least 200 words.
+   - Do NOT write a short summary. It MUST contain at least 100 words.
 
 3. TAGS:
-   - Up to 20 highly relevant, comma-separated SEO keywords (no '#' symbols).
+   - Up to 30 highly relevant, comma-separated SEO keywords (no '#' symbols).
 
-4. CAPTION (MANDATORY: MINIMUM 200 WORDS):
-   - You MUST write a rich, immersive Instagram Reels caption of AT LEAST 200 words (aim for 200 to 250 words, strictly under 2,000 characters to comply with Instagram's 2,200 character limit).
+4. CAPTION (MANDATORY: MINIMUM 100 WORDS):
+   - You MUST write a rich, immersive Instagram Reels caption of AT LEAST 100 words (aim for 120 to 170 words, strictly under 2,000 characters to comply with Instagram's 2,200 character limit).
    - Structure it with:
      * A scroll-stopping opening hook sentence.
      * Detailed storytelling describing the moment, backstory, emotional impact, and excitement of the scene.
      * Engaging questions asking followers for their opinions, tips, or reactions in the comments.
      * A clear 'Follow for daily content' call-to-action.
      * 5 to 8 high-traffic relevant hashtags at the very end.
-   - Do NOT write a short caption. It MUST contain at least 200 words.
+   - Do NOT write a short caption. It MUST contain at least 100 words.
 
 OUTPUT FORMAT (Keep this exact format with headers):
 TITLE: <title under 60 characters>
-DESCRIPTION: <in-depth description of at least 200 words>
+DESCRIPTION: <in-depth description of at least 100 words>
 TAGS: <comma-separated tags>
-CAPTION: <engaging caption of at least 200 words, including hashtags>
+CAPTION: <engaging caption of at least 100 words, including hashtags>
 """
 
     uploaded_file = None
