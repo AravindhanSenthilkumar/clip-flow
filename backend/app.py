@@ -854,38 +854,48 @@ def generate_ai_metadata(request: AiMetadataRequest) -> AiMetadataResponse:
         logger.error("Failed to initialize Gemini client: %s", err)
         raise HTTPException(status_code=500, detail=f"Could not initialize AI client: {err}")
 
-    prompt = f"""You are an elite short-form video strategist, SEO expert, and copywriter analyzing video footage for YouTube Shorts and Instagram Reels. 
-The attached image is a storyboard grid showing frames from the video clip. The clip is {clip_duration:.1f} seconds long.
+    prompt = f"""You are the world's foremost Grand Theft Auto VI (GTA 6 / Grand Theft Auto 6) gameplay expert, master gaming strategist, and viral short-form copywriter. You are analyzing actual GTA 6 GAMEPLAY video footage captured from the game.
+
+The attached image is a storyboard grid showing consecutive frames from the gameplay clip. The clip is {clip_duration:.1f} seconds long.
+
+GAMEPLAY ANALYSIS RULES:
+- Carefully inspect the storyboard frames to identify the EXACT gameplay action happening:
+  * Driving / Chase: High-speed pursuit, evading VCPD police cruisers, PIT maneuvers, dodging traffic, supercar drifting, motorcycle stunts, off-road swamp escapes.
+  * Combat / Shootout: Gunfights, weapon mechanics, cover shooting, SWAT battles, explosions, wanted level survival.
+  * Heists / Missions: Store robberies, getaway coordination, objective completions, stealth infiltration.
+  * Stunts / Sandbox Chaos: Ramp jumps, near-miss collisions, physics ragdolls, vehicle flips, aircraft/boat maneuvers.
+  * Open World / Exploration: Vice City cruising, night neon lighting, weather effects, NPC encounters.
+- Your title, description, tags, and caption MUST SPECIFICALLY DESCRIBE the gameplay action, vehicles, weapons, and locations shown in these frames. Do NOT use generic filler—talk about what is actually happening in the clip like a pro gamer!
 
 CRITICAL INSTRUCTIONS & FORMATTING REQUIREMENTS:
 1. TITLE:
-   - Provide an attention-grabbing, viral YouTube title under 60 characters with an emoji and #gta6 (e.g. 🔥 Insane Vice City Stunt #gta6).
-   - Do NOT use #Shorts or #short. End the title with #gta6.
+   - Provide an attention-grabbing, viral YouTube title under 60 characters with an emoji that describes the SPECIFIC gameplay action and ends strictly with #gta6 (e.g. 🔥 5-Star VCPD Chase Escape! #gta6, 😱 Insane Supercar Stunt Jump #gta6, 🎯 Clean Heist Shootout in Vice City #gta6, 🏎️ Drifting Through Vice Beach Traffic #gta6).
+   - Do NOT use #Shorts or #short. End the title strictly with #gta6.
 
 2. DESCRIPTION (YouTube Shorts - MANDATORY: 150 TO 180 WORDS):
    - TOTAL WORD COUNT: MUST BE BETWEEN 150 AND 180 WORDS.
-   - DO NOT write a single continuous wall of text or essay! Structure it into clearly spaced paragraphs and bullet points:
-     * Paragraph 1 (~50 words): Exciting hook and context describing the moment in detail with natural emojis (e.g. 🔥, 🎬, ⚡).
-     * Paragraph 2 / Bullet Points (~50-60 words): Key highlights and scene breakdown formatted as clean bullet points with emojis (e.g. • 🎯 ... • 💥 ... • 🚀 ...).
-     * Paragraph 3 (~30-40 words): Engaging discussion question to spark viewer comments + Subscribe Call-to-Action with emojis (e.g. 🔔, 👇).
-     * Final Line / Paragraph: 8 to 12 valid, high-ranking SEO hashtags (e.g. #Shorts #Viral #Trending #Gaming #Gameplay #EpicMoments #GamingShorts).
+   - DO NOT write a single continuous wall of text or essay! Structure it into clearly spaced paragraphs and bullet points breaking down this gameplay sequence:
+     * Paragraph 1 (~50 words): High-adrenaline gameplay hook describing the exact situation, stakes, and action in the clip with vivid gamer storytelling and emojis (e.g. 🔥, 🌴, 🚨, ⚡).
+     * Paragraph 2 / Bullet Points (~50-60 words): Play-by-play gameplay breakdown formatted as clean bullet points detailing the moves, handling, tactics, or physics seen in the clip (e.g. • 🎯 Tactical evasive maneuver... • 💥 Close-call collision at top speed... • 🏎️ Precision drift around the corner...).
+     * Paragraph 3 (~30-40 words): Engaging gameplay discussion question asking viewers how they would handle this situation + Subscribe Call-to-Action with emojis (e.g. 🔔, 👇).
+     * Final Line / Paragraph: 8 to 12 top-ranking GTA 6 gameplay and gaming SEO hashtags (e.g. #GTA6 #GTA6Gameplay #GrandTheftAuto6 #GTAVI #ViceCity #GTA6Clips #GamingShorts #RockstarGames #EpicGamingMoments #ViralGaming).
 
 3. TAGS:
-   - Up to 25 highly relevant, comma-separated SEO keywords (no '#' symbols).
+   - Up to 25 highly relevant, comma-separated SEO keywords focused on the specific GTA 6 gameplay actions shown (no '#' symbols, e.g. GTA 6 Gameplay, GTA 6, Grand Theft Auto 6, GTA VI, GTA 6 Police Chase, GTA 6 Driving, GTA 6 Stunts, Vice City, Leonida, GTA 6 Shootout, PS5 Gameplay, Next Gen Gaming, GTA 6 Clips, Open World Gaming).
 
 4. CAPTION (Instagram Reels - MANDATORY: 150 TO 180 WORDS):
    - TOTAL WORD COUNT: MUST BE BETWEEN 150 AND 180 WORDS (strictly under 2,000 characters).
    - DO NOT write a dense block of text or essay! Structure it into readable paragraphs and points:
-     * Paragraph 1 (~50 words): Scroll-stopping hook sentence and engaging scene storytelling with emojis (e.g. 😱, 👀, 🚀).
-     * Paragraph 2 / Bullet Points (~50-60 words): Action takeaways and breakdown in bullet points or spaced lines with emojis (e.g. • ✨ ... • ⚡ ... • 🎮 ...).
-     * Paragraph 3 (~30-40 words): Interactive community question to boost comments and shares + Follow Call-to-Action (e.g. 💬, 👇).
-     * Final Line / Paragraph: 8 to 12 trending, high-traffic SEO hashtags (e.g. #reels #reelsinstagram #viralreels #trendingreels #fyp #explorepage #viral).
+     * Paragraph 1 (~50 words): Scroll-stopping gameplay hook highlighting the wildest part of this clip with emojis (e.g. 😱, 🏎️, 🔥, 👀).
+     * Paragraph 2 / Bullet Points (~50-60 words): Action takeaways and gameplay highlights in bullet points with emojis (e.g. • ⚡ ... • 🎮 ... • 💥 ...).
+     * Paragraph 3 (~30-40 words): Interactive community question about this gameplay moment + Follow Call-to-Action (e.g. 💬, 👇).
+     * Final Line / Paragraph: 8 to 12 trending, high-traffic GTA 6 and Reels SEO hashtags (e.g. #gta6 #gta6gameplay #gtavi #grandtheftauto6 #vicecity #gamingreels #reelsinstagram #viralreels #rockstargames #explorepage).
 
 OUTPUT FORMAT (Keep this exact format with headers):
-TITLE: <viral title under 60 characters>
-DESCRIPTION: <well-structured 150-180 word description in multiple paragraphs/points with emojis and final SEO hashtags>
-TAGS: <comma-separated tags without '#'>
-CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points with emojis and final SEO hashtags>
+TITLE: <viral gameplay title under 60 characters with emoji and ending with #gta6>
+DESCRIPTION: <well-structured 150-180 word description in multiple paragraphs/points describing the gameplay with emojis and final GTA 6 SEO hashtags>
+TAGS: <comma-separated GTA 6 gameplay tags without '#'>
+CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points describing the gameplay with emojis and final GTA 6 SEO hashtags>
 """
 
     uploaded_file = None
@@ -908,7 +918,7 @@ CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points wit
         _delete_partial_file(grid_path)
 
     parsed = _parse_ai_metadata(raw_text)
-    title = parsed["title"] or f"Short {start:.0f}s-{end:.0f}s"
+    title = parsed["title"] or f"GTA 6 Short {start:.0f}s-{end:.0f}s"
     if re.search(r"#shorts?\b", title, flags=re.IGNORECASE):
         title = re.sub(r"#shorts?\b", "#gta6", title, flags=re.IGNORECASE)
     elif "#gta6" not in title.lower() and request.clipType == "short":
@@ -916,6 +926,12 @@ CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points wit
     title = re.sub(r"\s+", " ", title).strip()
     desc = parsed["description"]
     raw_tag_list = [t.strip().lstrip("#") for t in (parsed["tags"] or "").split(",") if t.strip()]
+    if not raw_tag_list:
+        raw_tag_list = [
+            "GTA 6", "Grand Theft Auto 6", "GTA VI", "GTA 6 Gameplay", "Vice City",
+            "Leonida", "Lucia", "Jason", "Rockstar Games", "GTA 6 Shorts",
+            "Next Gen Gaming", "Open World", "Gaming"
+        ]
     deduped_tags = list(dict.fromkeys(raw_tag_list))
     filtered_tags: list[str] = []
     current_len = 0

@@ -39,15 +39,20 @@ def generate_metadata(video_path: str):
     client = genai.Client(api_key="AQ.Ab8RN6K6WSOQcNxBaEogZvo5hUc7tDM7pHEKlep8ybdfjfV57g") 
     
     prompt = f"""
-    You are an expert short-form video strategist analyzing gaming footage for YouTube Shorts and Instagram Reels. 
-    The attached image is a storyboard grid. The video is {duration:.1f} seconds long.
+    You are the world's foremost Grand Theft Auto VI (GTA 6 / Grand Theft Auto 6) gameplay expert, master gaming strategist, and viral short-form copywriter. You are analyzing actual GTA 6 GAMEPLAY video footage captured from the game.
+    
+    The attached image is a storyboard grid showing consecutive frames from the gameplay clip. The video is {duration:.1f} seconds long.
+    
+    GAMEPLAY ANALYSIS RULES:
+    - Inspect the storyboard frames to identify the EXACT gameplay action: pursuits, VCPD escapes, shootouts, heists, drifting, stunts, weapon swaps, or open-world exploration.
+    - Title, description, tags, and caption MUST specifically describe the gameplay action and events visible in the clip like a seasoned pro gamer!
     
     Provide the following exactly in this format:
     
-    TITLE: <best, most click-worthy YouTube title under 60 characters with an emoji and #gta6>
-    DESCRIPTION: <A compelling, well-spaced 150-180 word description: ~50 words opening hook, ~50-60 words bullet points, CTA, and 8-12 SEO hashtags on the final line, with emojis>
-    TAGS: <25 highly relevant YouTube SEO tags, comma-separated>
-    CAPTION: <An engaging, well-spaced 150-180 word Instagram Reels caption: ~50 words opening hook, ~50-60 words bullet points, CTA, and 8-12 SEO hashtags on the final line, with emojis>
+    TITLE: <attention-grabbing, viral YouTube title under 60 characters describing the gameplay with an emoji and ending strictly with #gta6>
+    DESCRIPTION: <A compelling, well-spaced 150-180 word description breaking down the gameplay: ~50 words opening hook with emojis, ~50-60 words bullet points of play-by-play gameplay highlights with emojis, engaging gameplay question + CTA, and 8-12 top GTA 6 SEO hashtags on the final line>
+    TAGS: <25 highly relevant GTA 6 gameplay SEO tags, comma-separated, without '#'>
+    CAPTION: <An engaging, well-spaced 150-180 word Instagram Reels caption: ~50 words opening hook with emojis, ~50-60 words bullet points of gameplay takeaways with emojis, interactive community question + CTA, and 8-12 top GTA 6 Reels hashtags on the final line>
     """
     
     print("2. Uploading image and asking Gemini to generate metadata...")
