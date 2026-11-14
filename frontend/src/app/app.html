@@ -23,7 +23,7 @@
         <span class="status-dot" [class.connected]="youtubeConnected"></span>
         <div>
           <strong>{{ youtubeConnected ? 'YouTube connected' : 'YouTube not connected' }}</strong>
-          <span>{{ youtubeConnected ? 'Ready to publish' : 'Connect before publishing' }}</span>
+          <span>{{ youtubeConnected ? (youtubeHasReadScope ? 'Live channel sync active' : 'Upload access only') : 'Connect before publishing' }}</span>
         </div>
       </div>
       <div class="youtube-status">
@@ -37,6 +37,11 @@
       <button class="button button-outline connect-button" [disabled]="!youtubeConfigured || connectingYoutube || busy"
         (click)="connectYoutube()">
         {{ connectingYoutube ? 'Connecting…' : youtubeConfigured ? 'Connect account' : 'Set up Google OAuth' }}
+      </button>
+      } @else if (!youtubeHasReadScope) {
+      <button class="button button-outline connect-button sync-reconnect-btn" [disabled]="connectingYoutube || busy"
+        (click)="connectYoutube()" title="Reconnect to allow reading scheduled Shorts directly from YouTube">
+        {{ connectingYoutube ? 'Connecting…' : '🔄 Sync YouTube channel' }}
       </button>
       }
       <p class="sidebar-footnote">Made for your next big moment.</p>
@@ -130,7 +135,18 @@
             <h1>Set your <span class="accent-text">moments.</span></h1>
             <p class="page-intro">Select the timing range for each clip, generate details, and get ready to publish.</p>
           </div>
-          <button class="button button-quiet" (click)="goToStep(1)">← Change video</button>
+          <div class="heading-actions">
+            @if (hasUngeneratedCards) {
+            <button class="button button-primary generate-all-btn" [disabled]="isGeneratingAll || busy" (click)="generateAll()">
+              @if (isGeneratingAll) {
+              <span class="btn-spinner"></span> Generating {{ generatingAllProgress }} of {{ generatingAllTotal }}…
+              } @else {
+              ✦ Generate all ({{ ungeneratedCount }})
+              }
+            </button>
+            }
+            <button class="button button-quiet" [disabled]="isGeneratingAll" (click)="goToStep(1)">← Change video</button>
+          </div>
         </div>
 
         <!-- CONTAINER 1: YOUTUBE SHORTS -->
@@ -143,6 +159,18 @@
             </div>
             <span class="clips-count">{{ clips.length }} / 20 SHORTS</span>
           </div>
+
+          @if (youtubeConnected && !youtubeHasReadScope) {
+          <div class="channel-sync-banner">
+            <div class="banner-content">
+              <strong>🔄 YouTube Live Channel Sync</strong>
+              <span>To automatically check all existing scheduled and uploaded Shorts directly from YouTube, reconnect your account once to grant channel view access.</span>
+            </div>
+            <button class="button button-outline sync-banner-btn" [disabled]="connectingYoutube || busy" (click)="connectYoutube()">
+              {{ connectingYoutube ? 'Connecting…' : '🔄 Connect for Live Sync' }}
+            </button>
+          </div>
+          }
 
           <div class="cards-stack">
             @for (clip of clips; track clip.id) {
@@ -291,8 +319,9 @@
                         placeholder="tutorial, highlights, gtavi" />
                     </div>
                     <div class="form-field">
-                      <label [for]="'pub-' + clip.id">Published at <span>optional</span></label>
-                      <input [id]="'pub-' + clip.id" type="datetime-local" [(ngModel)]="clip.publishAt" />
+                      <label [for]="'pub-' + clip.id">Scheduled publish time <span>(IST)</span></label>
+                      <input [id]="'pub-' + clip.id" type="datetime-local" [(ngModel)]="clip.publishAt"
+                        (change)="onPublishTimeManualChange(clip)" />
                     </div>
                   </div>
 
@@ -300,7 +329,8 @@
                   <p class="field-error">{{ publishTimeErrorMessage }}</p>
                   }
                   @if (clip.publishAt) {
-                  <p class="schedule-note">This Short will be uploaded as private and published at the selected time.
+                  <p class="schedule-note schedule-slot-badge">
+                    📅 Scheduled for: <strong>{{ formatSlotDisplay(clip.publishAt) }}</strong> · Private until publish
                   </p>
                   } @else {
                   <p class="schedule-note">This Short will be uploaded with public visibility.</p>
@@ -334,7 +364,15 @@
               <h2>Instagram Reels</h2>
               <p>Add up to 20 Reels. Select 3s to 15min timing, click Generate, and configure caption.</p>
             </div>
-            <span class="instagram-badge">{{ reels.length }} / 20 REELS</span>
+            <div class="container-heading-actions">
+              @if (ungeneratedReels.length > 1) {
+              <button class="button button-outline generate-subset-btn" [disabled]="isGeneratingAll || busy"
+                (click)="generateAll('reels')">
+                ✦ Generate all reels ({{ ungeneratedReels.length }})
+              </button>
+              }
+              <span class="instagram-badge">{{ reels.length }} / 20 REELS</span>
+            </div>
           </div>
 
           @if (reels.length > 0 && (!instagramAccountConnected || !instagramHostingConfigured)) {
@@ -513,7 +551,18 @@
 
         <!-- BOTTOM ACTION BAR -->
         <div class="page-actions unified-page-actions">
-          <button class="button button-quiet" (click)="goToStep(1)">← Change video</button>
+          <div class="bottom-left-actions">
+            <button class="button button-quiet" [disabled]="isGeneratingAll" (click)="goToStep(1)">← Change video</button>
+            @if (hasUngeneratedCards) {
+            <button class="button button-outline bottom-generate-all-btn" [disabled]="isGeneratingAll || busy" (click)="generateAll()">
+              @if (isGeneratingAll) {
+              <span class="btn-spinner"></span> Generating ({{ generatingAllProgress }}/{{ generatingAllTotal }})…
+              } @else {
+              ✦ Generate all ({{ ungeneratedCount }})
+              }
+            </button>
+            }
+          </div>
           <div class="publish-actions">
             @if (clips.length > 0 && !youtubeConnected) {
             <button class="button button-outline" [disabled]="!youtubeConfigured || connectingYoutube || busy"
@@ -565,11 +614,6 @@
             <div class="publish-item-copy">
               <strong>{{ clip.title }}</strong>
               <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
-              <div class="item-progress">
-                <div class="item-progress-label"><span>{{ clip.progressStage }}</span><strong>{{ clip.progressPercent
-                    }}%</strong></div>
-                <div class="progress-track"><span [style.width.%]="clip.progressPercent"></span></div>
-              </div>
               @if (clip.state === 'rendering') {
               <span class="render-state">{{ clip.progressPercent < 50 ? 'Rendering vertical video…'
                   : 'Rendered; preparing upload…' }}</span>
@@ -587,6 +631,10 @@
               {{ clip.youtubeState === 'uploading' ? 'Uploading…' : clip.youtubeState === 'uploaded' ? 'Uploaded' :
               clip.youtubeState === 'failed' ? 'Failed' : 'Waiting' }}
             </span>
+            <div class="item-progress">
+              <div class="item-progress-label"><span>{{ clip.progressStage }}</span><strong>{{ clip.progressPercent }}%</strong></div>
+              <div class="progress-track"><span [style.width.%]="clip.progressPercent"></span></div>
+            </div>
           </div>
           }
           @for (reel of reels; track reel.id) {
@@ -595,11 +643,6 @@
             <div class="publish-item-copy">
               <strong>{{ instagramReelDisplayTitle(reel) }}</strong>
               <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
-              <div class="item-progress">
-                <div class="item-progress-label"><span>{{ reel.progressStage }}</span><strong>{{ reel.progressPercent
-                    }}%</strong></div>
-                <div class="progress-track"><span [style.width.%]="reel.progressPercent"></span></div>
-              </div>
               @if (reel.state === 'rendering') {
               <span class="render-state">Rendering Reel…</span>
               }
@@ -632,12 +675,18 @@
               {{ reel.state === 'rendering' ? 'Rendering…' : reel.state === 'uploading' ? 'Uploading…' : reel.state ===
               'uploaded' ? 'Published' : reel.state === 'failed' ? 'Failed' : 'Waiting' }}
             </span>
+            <div class="item-progress">
+              <div class="item-progress-label"><span>{{ reel.progressStage }}</span><strong>{{ reel.progressPercent }}%</strong></div>
+              <div class="progress-track"><span [style.width.%]="reel.progressPercent"></span></div>
+            </div>
           </div>
           }
         </div>
 
         <div class="page-actions">
+          @if (!allUploadsComplete) {
           <button class="button button-quiet" (click)="cancelPublishView()">Cancel</button>
+          }
           @if (!busy && hasFailedClips) {
           <button class="button button-primary" (click)="retryFailed()">Retry failed items <span>↻</span></button>
           }

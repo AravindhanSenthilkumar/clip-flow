@@ -1177,6 +1177,7 @@ select:focus,
   border-radius: 20px;
   height: 5px;
   overflow: hidden;
+  width: 100%;
 }
 
 .progress-track > span {
@@ -1191,13 +1192,14 @@ select:focus,
   display: grid;
   gap: 5px;
   margin-top: 9px;
-  max-width: 520px;
+  width: 100%;
 }
 
 .item-progress-label {
   align-items: center;
   display: flex;
   justify-content: space-between;
+  width: 100%;
 }
 
 .item-progress-label span {
@@ -1212,7 +1214,8 @@ select:focus,
 }
 
 .item-progress .progress-track {
-  height: 4px;
+  height: 5px;
+  width: 100%;
 }
 
 .publish-list {
@@ -1225,6 +1228,17 @@ select:focus,
   gap: 12px;
   grid-template-columns: 35px minmax(0, 1fr) auto;
   padding: 13px 15px 14px;
+}
+
+.publish-item .item-progress {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  width: 100%;
+}
+
+.publish-item .item-progress .progress-track {
+  height: 6px;
+  width: 100%;
 }
 
 .publish-item-copy strong,
@@ -1916,4 +1930,132 @@ select:focus,
     transform: rotate(360deg);
   }
 }
+
+.heading-actions {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  margin-top: 25px;
+  flex-wrap: wrap;
+}
+
+.heading-actions .generate-all-btn {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  padding: 0 20px;
+  background: linear-gradient(135deg, #44542d 0%, #2f3b1e 100%);
+  border-color: #2f3b1e;
+  box-shadow: 0 4px 14px rgba(47, 59, 30, 0.2);
+}
+
+.heading-actions .generate-all-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4f6235 0%, #374523 100%);
+  box-shadow: 0 6px 18px rgba(47, 59, 30, 0.28);
+}
+
+.container-heading-actions {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.generate-subset-btn {
+  font-size: 11px;
+  font-weight: 600;
+  height: 28px;
+  padding: 0 12px;
+  letter-spacing: -0.01em;
+}
+
+.bottom-left-actions {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bottom-generate-all-btn {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.auto-schedule-btn {
+  font-size: 11px;
+  font-weight: 600;
+  height: 28px;
+  padding: 0 12px;
+  letter-spacing: -0.01em;
+  color: #2f3b1e;
+  border-color: rgba(47, 59, 30, 0.35);
+  background: rgba(68, 84, 45, 0.04);
+}
+
+.auto-schedule-btn:hover:not(:disabled) {
+  background: rgba(68, 84, 45, 0.1);
+  border-color: #2f3b1e;
+}
+
+.schedule-slot-badge {
+  color: #2f3b1e;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.schedule-slot-badge strong {
+  color: #1a2210;
+  font-weight: 700;
+}
+
+.channel-sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: #f4f8f0;
+  border: 1px solid #d4e3cb;
+  border-radius: 9px;
+  padding: 13px 18px;
+  margin-top: 14px;
+  margin-bottom: 8px;
+}
+
+.channel-sync-banner .banner-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: #3b5428;
+  line-height: 1.45;
+}
+
+.channel-sync-banner .banner-content strong {
+  font-size: 12px;
+  color: #203512;
+}
+
+.channel-sync-banner .sync-banner-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  height: 32px;
+  padding: 0 14px;
+  color: #203512;
+  border-color: #7a9c68;
+  background: #fff;
+}
+
+.channel-sync-banner .sync-banner-btn:hover:not(:disabled) {
+  background: #eaf3e5;
+}
+
+.sync-reconnect-btn {
+  font-size: 10px;
+  height: 28px;
+  padding: 0 8px;
+  border-color: #a4be96;
+  color: #2a441b;
+}
+
 

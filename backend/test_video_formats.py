@@ -90,6 +90,7 @@ class YoutubeShortFormatTests(unittest.TestCase):
                 patch.object(clipflow_app, "_google_credentials", return_value=object()),
                 patch.object(clipflow_app, "build", return_value=Youtube()),
                 patch.object(clipflow_app, "MediaFileUpload", side_effect=fake_media_file_upload),
+                patch.object(clipflow_app, "_record_uploaded_short"),
             ):
                 for publish_at, expected_privacy in (
                     (None, "public"),

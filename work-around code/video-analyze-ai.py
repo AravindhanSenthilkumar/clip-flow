@@ -44,10 +44,10 @@ def generate_metadata(video_path: str):
     
     Provide the following exactly in this format:
     
-    TITLE: <best, most click-worthy YouTube title under 60 characters>
-    DESCRIPTION: <A compelling YouTube description with a hook and 'Subscribe' CTA with minimum 100 words>
-    TAGS: <50 highly relevant YouTube SEO tags, comma-separated>
-    CAPTION: <An engaging Instagram Reels caption with a hook, a 'Follow' CTA, and 5-8 relevant hashtags>
+    TITLE: <best, most click-worthy YouTube title under 60 characters with an emoji and #gta6>
+    DESCRIPTION: <A compelling, well-spaced 150-180 word description: ~50 words opening hook, ~50-60 words bullet points, CTA, and 8-12 SEO hashtags on the final line, with emojis>
+    TAGS: <25 highly relevant YouTube SEO tags, comma-separated>
+    CAPTION: <An engaging, well-spaced 150-180 word Instagram Reels caption: ~50 words opening hook, ~50-60 words bullet points, CTA, and 8-12 SEO hashtags on the final line, with emojis>
     """
     
     print("2. Uploading image and asking Gemini to generate metadata...")

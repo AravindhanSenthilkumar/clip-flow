@@ -13,7 +13,8 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlparse
@@ -23,7 +24,7 @@ import cloudinary.uploader
 import requests
 import yt_dlp
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
@@ -152,7 +153,13 @@ MAX_SHORT_SECONDS = 180
 MIN_INSTAGRAM_REEL_SECONDS = 3
 MAX_INSTAGRAM_REEL_SECONDS = 900
 MAX_INSTAGRAM_REEL_BYTES = 300 * 1024 * 1024
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
+IST = ZoneInfo("Asia/Kolkata")
+TARGET_SLOT_HOURS = [6, 13, 19]  # 6:00 AM, 1:00 PM, 7:00 PM IST
+MIN_SCHEDULE_BUFFER_MINUTES = 15
 YOUTUBE_UPLOAD_DEFAULTS = {
     "category_id": "20",
     "made_for_kids": False,
@@ -183,6 +190,10 @@ async def add_request_id(request: Request, call_next):
     request.state.request_id = request_id
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
+    if request.url.path == "/" or request.url.path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
     return response
 
 
@@ -619,7 +630,7 @@ def _google_credentials() -> Credentials | None:
     if not TOKEN_FILE.is_file():
         return None
     try:
-        credentials = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+        credentials = Credentials.from_authorized_user_file(str(TOKEN_FILE))
     except (ValueError, OSError) as error:
         logger.exception("Saved YouTube authorization could not be loaded.")
         raise HTTPException(status_code=401, detail="Saved YouTube authorization is invalid. Reconnect your YouTube account.") from error
@@ -846,37 +857,35 @@ def generate_ai_metadata(request: AiMetadataRequest) -> AiMetadataResponse:
     prompt = f"""You are an elite short-form video strategist, SEO expert, and copywriter analyzing video footage for YouTube Shorts and Instagram Reels. 
 The attached image is a storyboard grid showing frames from the video clip. The clip is {clip_duration:.1f} seconds long.
 
-CRITICAL INSTRUCTIONS & WORD COUNT REQUIREMENTS:
+CRITICAL INSTRUCTIONS & FORMATTING REQUIREMENTS:
 1. TITLE:
-   - Provide an attention-grabbing, viral YouTube title under 60 characters.
+   - Provide an attention-grabbing, viral YouTube title under 60 characters with an emoji and #gta6 (e.g. 🔥 Insane Vice City Stunt #gta6).
+   - Do NOT use #Shorts or #short. End the title with #gta6.
 
-2. DESCRIPTION (MANDATORY: MINIMUM 100 WORDS):
-   - You MUST write a detailed, compelling YouTube Shorts description of AT LEAST 100 words (aim for 120 to 170 words).
-   - Structure it with:
-     * A strong, intriguing opening hook.
-     * In-depth narrative context and detailed breakdown of what happens in the video (scene-by-scene highlights, key moments, action breakdown, technique or gameplay analysis).
-     * Thought-provoking discussion questions to boost viewer comments.
-     * Strong call-to-action encouraging viewers to like, share, and Subscribe for more content.
-   - Do NOT write a short summary. It MUST contain at least 100 words.
+2. DESCRIPTION (YouTube Shorts - MANDATORY: 150 TO 180 WORDS):
+   - TOTAL WORD COUNT: MUST BE BETWEEN 150 AND 180 WORDS.
+   - DO NOT write a single continuous wall of text or essay! Structure it into clearly spaced paragraphs and bullet points:
+     * Paragraph 1 (~50 words): Exciting hook and context describing the moment in detail with natural emojis (e.g. 🔥, 🎬, ⚡).
+     * Paragraph 2 / Bullet Points (~50-60 words): Key highlights and scene breakdown formatted as clean bullet points with emojis (e.g. • 🎯 ... • 💥 ... • 🚀 ...).
+     * Paragraph 3 (~30-40 words): Engaging discussion question to spark viewer comments + Subscribe Call-to-Action with emojis (e.g. 🔔, 👇).
+     * Final Line / Paragraph: 8 to 12 valid, high-ranking SEO hashtags (e.g. #Shorts #Viral #Trending #Gaming #Gameplay #EpicMoments #GamingShorts).
 
 3. TAGS:
-   - Up to 30 highly relevant, comma-separated SEO keywords (no '#' symbols).
+   - Up to 25 highly relevant, comma-separated SEO keywords (no '#' symbols).
 
-4. CAPTION (MANDATORY: MINIMUM 100 WORDS):
-   - You MUST write a rich, immersive Instagram Reels caption of AT LEAST 100 words (aim for 120 to 170 words, strictly under 2,000 characters to comply with Instagram's 2,200 character limit).
-   - Structure it with:
-     * A scroll-stopping opening hook sentence.
-     * Detailed storytelling describing the moment, backstory, emotional impact, and excitement of the scene.
-     * Engaging questions asking followers for their opinions, tips, or reactions in the comments.
-     * A clear 'Follow for daily content' call-to-action.
-     * 5 to 8 high-traffic relevant hashtags at the very end.
-   - Do NOT write a short caption. It MUST contain at least 100 words.
+4. CAPTION (Instagram Reels - MANDATORY: 150 TO 180 WORDS):
+   - TOTAL WORD COUNT: MUST BE BETWEEN 150 AND 180 WORDS (strictly under 2,000 characters).
+   - DO NOT write a dense block of text or essay! Structure it into readable paragraphs and points:
+     * Paragraph 1 (~50 words): Scroll-stopping hook sentence and engaging scene storytelling with emojis (e.g. 😱, 👀, 🚀).
+     * Paragraph 2 / Bullet Points (~50-60 words): Action takeaways and breakdown in bullet points or spaced lines with emojis (e.g. • ✨ ... • ⚡ ... • 🎮 ...).
+     * Paragraph 3 (~30-40 words): Interactive community question to boost comments and shares + Follow Call-to-Action (e.g. 💬, 👇).
+     * Final Line / Paragraph: 8 to 12 trending, high-traffic SEO hashtags (e.g. #reels #reelsinstagram #viralreels #trendingreels #fyp #explorepage #viral).
 
 OUTPUT FORMAT (Keep this exact format with headers):
-TITLE: <title under 60 characters>
-DESCRIPTION: <in-depth description of at least 100 words>
-TAGS: <comma-separated tags>
-CAPTION: <engaging caption of at least 100 words, including hashtags>
+TITLE: <viral title under 60 characters>
+DESCRIPTION: <well-structured 150-180 word description in multiple paragraphs/points with emojis and final SEO hashtags>
+TAGS: <comma-separated tags without '#'>
+CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points with emojis and final SEO hashtags>
 """
 
     uploaded_file = None
@@ -900,6 +909,11 @@ CAPTION: <engaging caption of at least 100 words, including hashtags>
 
     parsed = _parse_ai_metadata(raw_text)
     title = parsed["title"] or f"Short {start:.0f}s-{end:.0f}s"
+    if re.search(r"#shorts?\b", title, flags=re.IGNORECASE):
+        title = re.sub(r"#shorts?\b", "#gta6", title, flags=re.IGNORECASE)
+    elif "#gta6" not in title.lower() and request.clipType == "short":
+        title = f"{title} #gta6".strip()
+    title = re.sub(r"\s+", " ", title).strip()
     desc = parsed["description"]
     raw_tag_list = [t.strip().lstrip("#") for t in (parsed["tags"] or "").split(",") if t.strip()]
     deduped_tags = list(dict.fromkeys(raw_tag_list))
@@ -1515,9 +1529,37 @@ def upload_instagram_reel(request: InstagramUploadRequest) -> dict[str, str | bo
 
 
 @app.get("/api/youtube/status")
-def youtube_status() -> dict[str, bool]:
+def youtube_status() -> dict:
     configured = YOUTUBE_CONFIG_FILE.is_file() or SECRETS_FILE.is_file()
-    return {"configured": configured, "connected": _google_credentials() is not None}
+    connected = False
+    has_read_scope = False
+    if configured:
+        try:
+            creds = _google_credentials()
+            if creds is not None:
+                connected = True
+                scopes = getattr(creds, "scopes", []) or []
+                has_read_scope = any(
+                    "youtube.readonly" in s or s == "https://www.googleapis.com/auth/youtube"
+                    for s in scopes
+                )
+        except Exception:
+            connected = False
+    return {
+        "configured": configured,
+        "connected": connected,
+        "hasReadScope": has_read_scope,
+    }
+
+
+@app.post("/api/youtube/disconnect")
+def youtube_disconnect() -> dict[str, bool]:
+    if TOKEN_FILE.is_file():
+        try:
+            TOKEN_FILE.unlink()
+        except Exception as err:
+            logger.warning("Could not delete YouTube token: %s", err)
+    return {"disconnected": True}
 
 
 def _youtube_client_config() -> dict[str, object] | None:
@@ -1594,6 +1636,277 @@ def youtube_oauth_callback(state: str | None = None, code: str | None = None, er
         logger.exception("Could not complete YouTube OAuth callback.")
         return RedirectResponse(url=f"{FRONTEND_URL}/?youtube=error", status_code=303)
     return RedirectResponse(url=f"{FRONTEND_URL}/?youtube=connected", status_code=303)
+
+
+UPLOADED_SHORTS_FILE = DATA_DIR / "uploaded-shorts.json"
+
+
+def _record_uploaded_short(video_id: str, title: str, publish_at_iso: str | None) -> None:
+    try:
+        records: list[dict] = []
+        if UPLOADED_SHORTS_FILE.is_file():
+            try:
+                records = json.loads(UPLOADED_SHORTS_FILE.read_text(encoding="utf-8"))
+                if not isinstance(records, list):
+                    records = []
+            except Exception:
+                records = []
+        records.append({
+            "videoId": video_id,
+            "title": title,
+            "publishAt": publish_at_iso,
+            "uploadedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        UPLOADED_SHORTS_FILE.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    except Exception as err:
+        logger.warning("Could not record uploaded Short to history: %s", err)
+
+
+def _get_local_occupied_slots() -> set[str]:
+    occupied: set[str] = set()
+    if not UPLOADED_SHORTS_FILE.is_file():
+        return occupied
+    try:
+        records = json.loads(UPLOADED_SHORTS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            return occupied
+        for r in records:
+            time_str = r.get("publishAt") or r.get("uploadedAt")
+            if not time_str:
+                continue
+            try:
+                dt_utc = datetime.fromisoformat(str(time_str).replace("Z", "+00:00"))
+                dt_ist = dt_utc.astimezone(IST)
+                occupied.add(dt_ist.strftime("%Y-%m-%d %H"))
+                for h in TARGET_SLOT_HOURS:
+                    standard_slot = dt_ist.replace(hour=h, minute=0, second=0, microsecond=0)
+                    if abs((dt_ist - standard_slot).total_seconds()) <= 5400:
+                        occupied.add(standard_slot.strftime("%Y-%m-%d %H"))
+            except Exception:
+                continue
+    except Exception as err:
+        logger.warning("Failed reading uploaded-shorts.json: %s", err)
+    return occupied
+
+
+def _parse_iso8601_duration_seconds(duration_str: str) -> int:
+    """Parses an ISO 8601 duration string into seconds (e.g. PT15S, PT1M, PT1H2M3S)."""
+    match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration_str or "")
+    if not match:
+        return 0
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    seconds = int(match.group(3) or 0)
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _prune_local_uploaded_shorts(live_video_ids: set[str]) -> None:
+    """Prunes records from uploaded-shorts.json that no longer exist on YouTube (e.g. deleted by user)."""
+    if not UPLOADED_SHORTS_FILE.is_file():
+        return
+    try:
+        records = json.loads(UPLOADED_SHORTS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            return
+        pruned = [r for r in records if r.get("videoId") in live_video_ids]
+        if len(pruned) != len(records):
+            UPLOADED_SHORTS_FILE.write_text(json.dumps(pruned, indent=2), encoding="utf-8")
+    except Exception as err:
+        logger.warning("Could not prune uploaded-shorts.json: %s", err)
+
+
+def _get_occupied_youtube_slots(credentials: Credentials) -> tuple[set[str], bool]:
+    """
+    Queries YouTube Data API v3 for recent and scheduled Shorts on the channel.
+    When live sync succeeds, the live channel state is the source of truth,
+    and any deleted videos are automatically pruned from local upload history.
+    If live sync fails (e.g. offline, rate limit), it falls back to local upload history.
+    """
+    occupied_slots: set[str] = set()
+    live_synced = False
+    try:
+        youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
+        channel_res = youtube.channels().list(mine=True, part="contentDetails").execute()
+        items = channel_res.get("items", [])
+        if not items:
+            return _get_local_occupied_slots(), True
+        uploads_playlist_id = items[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+        if not uploads_playlist_id:
+            return _get_local_occupied_slots(), True
+
+        video_ids: list[str] = []
+        next_page_token = None
+        for _ in range(3):  # Inspect up to 150 most recent uploads / scheduled items
+            playlist_res = youtube.playlistItems().list(
+                playlistId=uploads_playlist_id,
+                part="contentDetails",
+                maxResults=50,
+                pageToken=next_page_token,
+            ).execute()
+            for item in playlist_res.get("items", []):
+                vid = item.get("contentDetails", {}).get("videoId")
+                if vid and vid not in video_ids:
+                    video_ids.append(vid)
+            next_page_token = playlist_res.get("nextPageToken")
+            if not next_page_token:
+                break
+
+        if not video_ids:
+            return set(), True
+
+        for i in range(0, len(video_ids), 50):
+            chunk = video_ids[i : i + 50]
+            videos_res = youtube.videos().list(
+                id=",".join(chunk),
+                part="snippet,contentDetails,status",
+            ).execute()
+
+            for video in videos_res.get("items", []):
+                content_details = video.get("contentDetails", {})
+                duration = content_details.get("duration", "")
+                dur_seconds = _parse_iso8601_duration_seconds(duration)
+                if dur_seconds > MAX_SHORT_SECONDS and dur_seconds > 0:
+                    continue
+
+                status = video.get("status", {})
+                snippet = video.get("snippet", {})
+
+                # Check scheduled time first (status.publishAt), otherwise live published time
+                publish_time_str = status.get("publishAt") or snippet.get("publishedAt")
+
+                if not publish_time_str:
+                    continue
+
+                try:
+                    dt_utc = datetime.fromisoformat(publish_time_str.replace("Z", "+00:00"))
+                    dt_ist = dt_utc.astimezone(IST)
+                    # Exact hour key e.g. "2026-11-14 13"
+                    occupied_slots.add(dt_ist.strftime("%Y-%m-%d %H"))
+
+                    # Also mark the nearest standard slot (6, 13, 19) if within 90 minutes
+                    for h in TARGET_SLOT_HOURS:
+                        standard_slot = dt_ist.replace(hour=h, minute=0, second=0, microsecond=0)
+                        if abs((dt_ist - standard_slot).total_seconds()) <= 5400:
+                            occupied_slots.add(standard_slot.strftime("%Y-%m-%d %H"))
+                except (ValueError, TypeError):
+                    continue
+
+        live_synced = True
+        _prune_local_uploaded_shorts(set(video_ids))
+    except HttpError as err:
+        logger.warning(
+            "Could not fetch YouTube uploads for slot calculation (status=%s, reason=%s). Using local upload history.",
+            getattr(err, "status_code", None),
+            err,
+        )
+        occupied_slots = _get_local_occupied_slots()
+    except Exception as err:
+        logger.warning("Unexpected error querying YouTube slots: %s. Using local upload history.", err)
+        occupied_slots = _get_local_occupied_slots()
+
+    return occupied_slots, live_synced
+
+
+def calculate_next_available_slots(
+    occupied_slots: set[str],
+    count: int = 1,
+    excluded_slots: list[str] | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, str]]:
+    """
+    Chronologically scans forward from now (IST), checking 6 AM, 1 PM, 7 PM.
+    Fills any gaps first before advancing to future days.
+    """
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=IST)
+    else:
+        now = now.astimezone(IST)
+
+    occupied = set(occupied_slots)
+
+    if excluded_slots and isinstance(excluded_slots, (list, tuple, set)):
+        for ex in excluded_slots:
+            if not ex:
+                continue
+            try:
+                clean_ex = str(ex).replace(" ", "T")
+                if len(clean_ex) == 16:  # YYYY-MM-DDTHH:mm
+                    dt = datetime.strptime(clean_ex, "%Y-%m-%dT%H:%M").replace(tzinfo=IST)
+                else:
+                    dt = datetime.fromisoformat(clean_ex.replace("Z", "+00:00")).astimezone(IST)
+                occupied.add(dt.strftime("%Y-%m-%d %H"))
+            except Exception:
+                pass
+
+    earliest_allowed = now + timedelta(minutes=MIN_SCHEDULE_BUFFER_MINUTES)
+    available_slots: list[datetime] = []
+    current_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    for _ in range(180):
+        if len(available_slots) >= count:
+            break
+        for h in TARGET_SLOT_HOURS:
+            slot_candidate = current_day.replace(hour=h, minute=0, second=0, microsecond=0)
+            if slot_candidate <= earliest_allowed:
+                continue
+            slot_key = slot_candidate.strftime("%Y-%m-%d %H")
+            if slot_key not in occupied:
+                available_slots.append(slot_candidate)
+                occupied.add(slot_key)
+                if len(available_slots) >= count:
+                    break
+        current_day += timedelta(days=1)
+
+    return [
+        {
+            "localInput": s.strftime("%Y-%m-%dT%H:%M"),
+            "formatted": s.strftime("%d %b %Y, %I:%M %p IST"),
+            "iso": s.isoformat(),
+            "utcIso": s.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        for s in available_slots
+    ]
+
+
+@app.get("/api/youtube/next-slots")
+def youtube_next_slots(
+    count: int = Query(default=1, ge=1, le=50),
+    exclude: list[str] = Query(default=[]),
+) -> dict:
+    credentials = _google_credentials()
+    occupied_slots = _get_local_occupied_slots()
+    is_connected = False
+    live_synced = False
+    warning = None
+
+    if credentials:
+        is_connected = True
+        try:
+            occupied_slots, live_synced = _get_occupied_youtube_slots(credentials)
+        except Exception as err:
+            logger.warning("Could not sync with YouTube channel: %s", err)
+            warning = "Could not sync YouTube channel uploads; calculated based on local calendar."
+    else:
+        warning = "YouTube is not connected. Connect your account to detect existing scheduled videos on your channel."
+
+    exclude_list = list(exclude) if isinstance(exclude, (list, tuple, set)) else []
+    slots = calculate_next_available_slots(
+        occupied_slots=occupied_slots,
+        count=count,
+        excluded_slots=exclude_list,
+    )
+
+    return {
+        "timezone": "Asia/Kolkata",
+        "youtubeConnected": is_connected,
+        "liveSynced": live_synced,
+        "needsReauth": is_connected and not live_synced,
+        "warning": warning,
+        "occupied": sorted(list(occupied_slots)),
+        "slots": slots,
+    }
 
 
 @app.post("/api/youtube/upload")
@@ -1723,6 +2036,11 @@ def upload_short(request: YoutubeUploadRequest) -> dict[str, str]:
         _set_progress(request.progressId, 100, "Upload failed", "failed")
         raise HTTPException(status_code=502, detail="YouTube returned an unexpected upload response.")
     _set_progress(request.progressId, 100, "Uploaded", "completed")
+    _record_uploaded_short(
+        video_id=video_id,
+        title=request.title,
+        publish_at_iso=request.publishAt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if request.publishAt else None,
+    )
     return {"videoId": video_id, "url": f"https://www.youtube.com/shorts/{video_id}"}
 
 

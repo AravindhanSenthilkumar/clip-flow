@@ -1,4 +1,4 @@
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom, Observable, Subscription } from 'rxjs';
@@ -19,6 +19,23 @@ interface AiMetadataResponse {
   caption: string;
 }
 
+interface NextSlotItem {
+  localInput: string;
+  formatted: string;
+  iso: string;
+  utcIso: string;
+}
+
+interface NextSlotsResponse {
+  timezone: string;
+  youtubeConnected: boolean;
+  liveSynced?: boolean;
+  needsReauth?: boolean;
+  warning?: string;
+  occupied?: string[];
+  slots: NextSlotItem[];
+}
+
 interface Clip {
   id: number;
   start: number;
@@ -28,6 +45,7 @@ interface Clip {
   description: string;
   tags: string;
   publishAt: string;
+  customPublishAt?: boolean;
   generated: boolean;
   aiLoading: boolean;
   state: 'ready' | 'rendering';
@@ -136,6 +154,8 @@ export class App implements OnInit {
   connectingYoutube = false;
   youtubeConnected = false;
   youtubeConfigured = false;
+  youtubeHasReadScope = false;
+  channelOccupiedSlots: string[] = [];
   instagramConnected = false;
   instagramAccountConnected = false;
   instagramConfigured = false;
@@ -152,6 +172,10 @@ export class App implements OnInit {
   publishCancelled = false;
   private publishNavigationGuard = false;
   publishDiscarded = false;
+  isGeneratingAll = false;
+  generatingAllProgress = 0;
+  generatingAllTotal = 0;
+  isAutoScheduling = false;
 
   constructor(
     private readonly http: HttpClient,
@@ -173,12 +197,14 @@ export class App implements OnInit {
     }
     this.refreshYoutubeStatus();
     this.refreshInstagramStatus();
+    this.loadOccupiedSlots();
   }
 
   @HostListener('window:focus')
   onWindowFocus(): void {
     this.refreshYoutubeStatus();
     this.refreshInstagramStatus();
+    this.loadOccupiedSlots();
   }
 
   @HostListener('window:beforeunload', ['$event'])
@@ -219,6 +245,10 @@ export class App implements OnInit {
   @HostListener('window:popstate')
   onBrowserBack(): void {
     if (this.step !== 3 || this.cancelDialogOpen) {
+      return;
+    }
+    if (this.allUploadsComplete) {
+      this.goToStep(1);
       return;
     }
     window.history.pushState({ clipflowPublish: true }, '', window.location.href);
@@ -427,7 +457,7 @@ export class App implements OnInit {
   }
 
   get anyAiLoading(): boolean {
-    return this.clips.some((c) => c.aiLoading) || this.reels.some((r) => r.aiLoading);
+    return this.isGeneratingAll || this.clips.some((c) => c.aiLoading) || this.reels.some((r) => r.aiLoading);
   }
 
   get canPublish(): boolean {
@@ -601,6 +631,93 @@ export class App implements OnInit {
     await this.generateReel(reel);
   }
 
+  get ungeneratedClips(): Clip[] {
+    return this.clips.filter((clip) => !clip.generated);
+  }
+
+  get ungeneratedReels(): InstagramReel[] {
+    return this.reels.filter((reel) => !reel.generated);
+  }
+
+  get ungeneratedCount(): number {
+    return this.ungeneratedClips.length + this.ungeneratedReels.length;
+  }
+
+  get hasUngeneratedCards(): boolean {
+    return this.ungeneratedCount > 0;
+  }
+
+  async generateAll(target: 'all' | 'shorts' | 'reels' = 'all'): Promise<void> {
+    if (!this.source || this.isGeneratingAll || this.busy) {
+      return;
+    }
+
+    const clipsToGenerate = target === 'reels' ? [] : this.ungeneratedClips;
+    const reelsToGenerate = target === 'shorts' ? [] : this.ungeneratedReels;
+    const totalCount = clipsToGenerate.length + reelsToGenerate.length;
+
+    if (totalCount === 0) {
+      this.showMessage('All selected clips are already generated.', 'info');
+      this.changeDetector.markForCheck();
+      return;
+    }
+
+    // Pre-validate timing ranges
+    for (const clip of clipsToGenerate) {
+      const err = this.timingError(clip, this.source.duration);
+      if (err) {
+        this.showMessage(`Cannot generate: Short ${clip.id} has an invalid range (${err})`, 'error');
+        this.changeDetector.markForCheck();
+        return;
+      }
+    }
+    for (const reel of reelsToGenerate) {
+      const err = this.instagramRangeError(reel);
+      if (err) {
+        this.showMessage(`Cannot generate: Reel ${reel.id} has an invalid range (${err})`, 'error');
+        this.changeDetector.markForCheck();
+        return;
+      }
+    }
+
+    this.isGeneratingAll = true;
+    this.generatingAllProgress = 0;
+    this.generatingAllTotal = totalCount;
+    this.showMessage(`Generating details for ${totalCount} clip(s) with AI…`, 'info');
+    this.changeDetector.markForCheck();
+
+    try {
+      for (const clip of clipsToGenerate) {
+        this.generatingAllProgress++;
+        this.showMessage(
+          `Generating AI details (${this.generatingAllProgress} of ${this.generatingAllTotal}): Analyzing Short ${clip.id}…`,
+          'info'
+        );
+        this.changeDetector.markForCheck();
+        await this.generateClip(clip);
+      }
+
+      for (const reel of reelsToGenerate) {
+        this.generatingAllProgress++;
+        this.showMessage(
+          `Generating AI details (${this.generatingAllProgress} of ${this.generatingAllTotal}): Analyzing Reel ${reel.id}…`,
+          'info'
+        );
+        this.changeDetector.markForCheck();
+        await this.generateReel(reel);
+      }
+
+      this.showMessage(`Successfully generated details for all ${totalCount} clip(s).`, 'success');
+    } catch {
+      this.showMessage('Bulk generation completed with some issues. Check individual cards.', 'error');
+    } finally {
+      this.isGeneratingAll = false;
+      this.generatingAllProgress = 0;
+      this.generatingAllTotal = 0;
+      this.changeDetector.markForCheck();
+    }
+  }
+
   get validInstagramRanges(): boolean {
     return this.reels.every((reel) => this.instagramRangeError(reel) === '');
   }
@@ -614,6 +731,240 @@ export class App implements OnInit {
     return this.clips.length + this.reels.length > 0 &&
       this.clips.every((clip) => clip.youtubeState === 'uploaded') &&
       this.reels.every((reel) => reel.state === 'uploaded');
+  }
+
+  /**
+   * Pre-loads occupied upload and scheduled slots from the YouTube channel / local registry.
+   */
+  loadOccupiedSlots(): void {
+    this.http.get<NextSlotsResponse>('/api/youtube/next-slots', {
+      params: new HttpParams().set('count', '1'),
+    }).subscribe({
+      next: (response) => {
+        if (response?.occupied && Array.isArray(response.occupied)) {
+          this.channelOccupiedSlots = response.occupied;
+        }
+        if (response && typeof response.liveSynced === 'boolean') {
+          this.youtubeHasReadScope = response.liveSynced;
+        }
+        // Automatically re-align any un-uploaded, non-custom clips to the earliest available gap
+        if (this.step === 2 && !this.busy && this.clips.length > 0) {
+          const nonCustom = this.clips.filter((c) => !c.customPublishAt && c.youtubeState !== 'uploaded');
+          if (nonCustom.length > 0) {
+            this.assignNextSlots(nonCustom);
+          }
+        }
+        this.changeDetector.markForCheck();
+      },
+      error: () => {},
+    });
+  }
+
+  onPublishTimeManualChange(clip: Clip): void {
+    clip.customPublishAt = true;
+    this.changeDetector.markForCheck();
+  }
+
+  /**
+   * Synchronously calculates the next available local slot in IST (06:00, 13:00, 19:00).
+   * Ensures instant, zero-delay assignment in the UI when adding or initializing clips.
+   * Takes both previously occupied slots on the channel and clips already in the UI into account.
+   */
+  calculateLocalNextSlot(excludedSlots: string[] = []): string {
+    const targetHours = [6, 13, 19];
+    const allExcluded = [...this.channelOccupiedSlots, ...excludedSlots];
+    const excludedKeys = new Set(
+      allExcluded
+        .filter(Boolean)
+        .map((s) => s.replace(' ', 'T').slice(0, 13))
+    );
+
+    const now = new Date();
+    // Safety buffer: 15 minutes
+    const minTime = new Date(now.getTime() + 15 * 60 * 1000);
+
+    const checkDate = new Date(now);
+    checkDate.setMinutes(0, 0, 0);
+
+    for (let dayOffset = 0; dayOffset < 180; dayOffset++) {
+      for (const hour of targetHours) {
+        const candidate = new Date(checkDate);
+        candidate.setHours(hour, 0, 0, 0);
+
+        if (candidate <= minTime) {
+          continue;
+        }
+
+        const year = candidate.getFullYear();
+        const month = String(candidate.getMonth() + 1).padStart(2, '0');
+        const day = String(candidate.getDate()).padStart(2, '0');
+        const hourStr = String(candidate.getHours()).padStart(2, '0');
+        const slotKey = `${year}-${month}-${day}T${hourStr}`;
+
+        if (!excludedKeys.has(slotKey)) {
+          return `${slotKey}:00`;
+        }
+      }
+      checkDate.setDate(checkDate.getDate() + 1);
+    }
+
+    return '';
+  }
+
+  /**
+   * Assigns the next available scheduled slot to a single newly added Clip.
+   * Performs an instant local assignment, then verifies/refines with the backend YouTube API.
+   */
+  assignNextSlot(clip: Clip): void {
+    const existingSlots = this.clips
+      .filter((c) => c.id !== clip.id && !!c.publishAt)
+      .map((c) => c.publishAt);
+
+    // 1. Instant local fallback assignment
+    const localSlot = this.calculateLocalNextSlot(existingSlots);
+    if (localSlot) {
+      clip.publishAt = localSlot;
+      this.changeDetector.markForCheck();
+    }
+
+    // 2. Query backend to check YouTube channel uploads for existing booked slots/gaps
+    let params = new HttpParams().set('count', '1');
+    for (const ex of existingSlots) {
+      params = params.append('exclude', ex);
+    }
+
+    this.http.get<NextSlotsResponse>(`/api/youtube/next-slots`, { params }).subscribe({
+      next: (response) => {
+        if (response?.occupied && Array.isArray(response.occupied)) {
+          this.channelOccupiedSlots = response.occupied;
+        }
+        if (response && response.slots && response.slots.length > 0) {
+          clip.publishAt = response.slots[0].localInput;
+          this.changeDetector.markForCheck();
+        }
+      },
+      error: () => {
+        // Keep the local fallback slot; fail gracefully
+      },
+    });
+  }
+
+  /**
+   * Batch assigns chronological next available slots to a list of clips.
+   */
+  assignNextSlots(clipsToAssign?: Clip[]): void {
+    const targetClips = clipsToAssign ?? this.clips.filter((c) => !c.customPublishAt && c.youtubeState !== 'uploaded');
+    if (!targetClips || targetClips.length === 0) {
+      return;
+    }
+
+    // 1. Existing slots assigned to other clips (e.g. custom or already uploaded ones)
+    const existingAssigned: string[] = this.clips
+      .filter((c) => !targetClips.includes(c) && !!c.publishAt)
+      .map((c) => c.publishAt);
+
+    // Instant local assignment for each clip in sequence
+    const assignedSoFar = [...existingAssigned];
+    for (const clip of targetClips) {
+      const slot = this.calculateLocalNextSlot(assignedSoFar);
+      if (slot) {
+        clip.publishAt = slot;
+        assignedSoFar.push(slot);
+      }
+    }
+    this.changeDetector.markForCheck();
+
+    // 2. Refine with YouTube API backend
+    let params = new HttpParams().set('count', String(targetClips.length));
+    for (const ex of existingAssigned) {
+      params = params.append('exclude', ex);
+    }
+
+    this.http.get<NextSlotsResponse>(`/api/youtube/next-slots`, { params }).subscribe({
+      next: (response) => {
+        if (response?.occupied && Array.isArray(response.occupied)) {
+          this.channelOccupiedSlots = response.occupied;
+        }
+        if (response && typeof response.liveSynced === 'boolean') {
+          this.youtubeHasReadScope = response.liveSynced;
+        }
+        if (response && response.slots) {
+          targetClips.forEach((clip, idx) => {
+            if (response.slots[idx] && !clip.customPublishAt) {
+              clip.publishAt = response.slots[idx].localInput;
+            }
+          });
+          this.changeDetector.markForCheck();
+        }
+      },
+      error: () => {
+        // Keep local fallback slots
+      },
+    });
+  }
+
+  /**
+   * Re-syncs / auto-schedules all current Shorts sequentially with gap-filling.
+   */
+  autoScheduleAllShorts(): void {
+    if (this.clips.length === 0) {
+      this.showMessage('No YouTube Shorts available to schedule.', 'info');
+      return;
+    }
+    this.isAutoScheduling = true;
+    this.showMessage('Calculating optimal schedule slots (6 AM, 1 PM, 7 PM IST)…', 'info');
+
+    this.http.get<NextSlotsResponse>(`/api/youtube/next-slots`, {
+      params: new HttpParams().set('count', String(this.clips.length)),
+    }).subscribe({
+      next: (response) => {
+        this.isAutoScheduling = false;
+        if (response?.occupied && Array.isArray(response.occupied)) {
+          this.channelOccupiedSlots = response.occupied;
+        }
+        if (response && response.slots) {
+          this.clips.forEach((clip, idx) => {
+            if (response.slots[idx]) {
+              clip.publishAt = response.slots[idx].localInput;
+            }
+          });
+          const sourceText = response.youtubeConnected
+            ? 'Synced with YouTube channel'
+            : 'Scheduled based on local calendar';
+          this.showMessage(`Successfully scheduled ${this.clips.length} Short(s) (${sourceText}).`, 'success');
+        } else {
+          this.assignNextSlots(this.clips);
+          this.showMessage('Scheduled slots using local calendar.', 'success');
+        }
+        this.changeDetector.markForCheck();
+      },
+      error: () => {
+        this.isAutoScheduling = false;
+        this.assignNextSlots(this.clips);
+        this.showMessage('Scheduled slots using local calendar.', 'info');
+        this.changeDetector.markForCheck();
+      },
+    });
+  }
+
+  formatSlotDisplay(dateStr: string): string {
+    if (!dateStr) return '';
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return dateStr;
+      return (
+        d.toLocaleString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        }) + ' IST'
+      );
+    } catch {
+      return dateStr;
+    }
   }
 
   get overallProgressPercent(): number {
@@ -630,23 +981,25 @@ export class App implements OnInit {
   }
 
   refreshYoutubeStatus(): void {
-    this.http.get<{ connected: boolean; configured: boolean }>('/api/youtube/status').subscribe({
+    this.http.get<{ connected: boolean; configured: boolean; hasReadScope?: boolean }>('/api/youtube/status').subscribe({
       next: (status) => {
         if (!status || typeof status.connected !== 'boolean' || typeof status.configured !== 'boolean') {
           this.youtubeConnected = false;
           this.youtubeConfigured = false;
-          this.showMessage('The backend returned an invalid YouTube status. Restart the backend and try again.', 'error');
+          this.youtubeHasReadScope = false;
           this.changeDetector.markForCheck();
           return;
         }
         this.youtubeConnected = status.connected;
         this.youtubeConfigured = status.configured;
+        this.youtubeHasReadScope = !!status.hasReadScope;
+        this.loadOccupiedSlots();
         this.changeDetector.markForCheck();
       },
       error: () => {
         this.youtubeConnected = false;
         this.youtubeConfigured = false;
-        this.showMessage('Could not check YouTube connection. Confirm the backend is running, then retry.', 'error');
+        this.youtubeHasReadScope = false;
         this.changeDetector.markForCheck();
       },
     });
@@ -764,6 +1117,7 @@ export class App implements OnInit {
         this.busy = false;
         this.showMessage(`Ready to configure clips from ${source.name}.`, 'success');
         this.changeDetector.markForCheck();
+        this.assignNextSlots(this.clips);
       },
       error: (error: HttpErrorResponse) => {
         this.busy = false;
@@ -791,10 +1145,11 @@ export class App implements OnInit {
     }
     const duration = this.source?.duration ?? 60;
     const segmentLength = Math.min(60, duration / count);
+    const oldClips = this.clips;
     this.clips = Array.from({ length: count }, (_, index) => {
       const start = Math.min(duration, index * duration / count);
       const end = Math.min(duration, start + segmentLength);
-      const existing = this.clips[index];
+      const existing = oldClips[index];
       return existing
         ? {
             ...existing,
@@ -805,6 +1160,10 @@ export class App implements OnInit {
           }
         : this.createClip(index + 1, start, end);
     });
+    const nonCustom = this.clips.filter((c) => !c.customPublishAt && c.youtubeState !== 'uploaded');
+    if (nonCustom.length > 0) {
+      this.assignNextSlots(nonCustom);
+    }
   }
 
   private createClips(count: number): Clip[] {
@@ -826,6 +1185,7 @@ export class App implements OnInit {
       description: '',
       tags: '',
       publishAt: '',
+      customPublishAt: false,
       generated: false,
       aiLoading: false,
       state: 'ready',
@@ -872,8 +1232,10 @@ export class App implements OnInit {
       }
     }
     const end = Number(Math.min(duration, start + 30).toFixed(2));
-    this.clips.push(this.createClip(newId, start, end));
+    const newClip = this.createClip(newId, start, end);
+    this.clips.push(newClip);
     this.clipCount = this.clips.length;
+    this.assignNextSlot(newClip);
     this.changeDetector.markForCheck();
   }
 
@@ -889,6 +1251,10 @@ export class App implements OnInit {
         };
       });
     this.clipCount = this.clips.length;
+    const nonCustom = this.clips.filter((c) => !c.customPublishAt && c.youtubeState !== 'uploaded');
+    if (nonCustom.length > 0) {
+      this.assignNextSlots(nonCustom);
+    }
     this.changeDetector.markForCheck();
   }
 
@@ -1540,6 +1906,12 @@ export class App implements OnInit {
       clip.progressPercent = 100;
       clip.progressStage = 'Uploaded';
       clip.youtubeUrl = uploaded.url;
+      if (clip.publishAt) {
+        const occKey = clip.publishAt.replace('T', ' ').slice(0, 13);
+        if (!this.channelOccupiedSlots.includes(occKey)) {
+          this.channelOccupiedSlots.push(occKey);
+        }
+      }
       this.completedCount += 1;
     } catch (error) {
       if (this.publishCancelled) {

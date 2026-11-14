@@ -46,11 +46,60 @@ app.on('second-instance', () => {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+    try {
+      mainWindow.webContents.reloadIgnoringCache();
+    } catch {
+      // Ignore if webContents not yet ready
+    }
   }
 });
 
 /**
+ * Checks if any source file in frontend/src is newer than the built dist/index.html.
+ * @param {string} distIndexPath
+ * @returns {boolean}
+ */
+function isFrontendOutdated(distIndexPath) {
+  if (!fs.existsSync(distIndexPath)) {
+    return true;
+  }
+  const distMtime = fs.statSync(distIndexPath).mtimeMs;
+  const srcDir = path.join(projectRoot, 'frontend', 'src');
+  if (!fs.existsSync(srcDir)) {
+    return false;
+  }
+
+  /**
+   * @param {string} dir
+   * @returns {boolean}
+   */
+  function scanDir(dir) {
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (scanDir(fullPath)) return true;
+        } else if (entry.isFile()) {
+          const stat = fs.statSync(fullPath);
+          if (stat.mtimeMs > distMtime) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Ignore transient access errors
+    }
+    return false;
+  }
+
+  return scanDir(srcDir);
+}
+
+/**
  * Ensures the Angular frontend is compiled in production mode.
+ * Automatically rebuilds if dist is missing or if frontend/src files were modified.
+ * Gracefully falls back to existing compiled assets if rebuild is interrupted.
  * @param {(status: string) => void} [onStatusUpdate]
  */
 function ensureFrontendBuilt(onStatusUpdate) {
@@ -63,14 +112,38 @@ function ensureFrontendBuilt(onStatusUpdate) {
     'index.html'
   );
 
-  if (!fs.existsSync(distIndex) && !isDev) {
-    if (onStatusUpdate) onStatusUpdate('Compiling frontend assets...');
+  const distExists = fs.existsSync(distIndex);
+  const needsBuild = !distExists || isFrontendOutdated(distIndex);
+
+  if (needsBuild && !isDev) {
+    if (onStatusUpdate) onStatusUpdate('Compiling updated frontend assets...');
     try {
       execSync('npm run --prefix frontend build', {
         cwd: projectRoot,
-        stdio: 'inherit',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf-8',
+        env: {
+          ...process.env,
+          PATH: [
+            '/usr/local/bin',
+            '/usr/local/sbin',
+            '/opt/homebrew/bin',
+            '/opt/homebrew/sbin',
+            '/usr/bin',
+            '/bin',
+            '/usr/sbin',
+            '/sbin',
+            process.env.PATH || '',
+          ].join(path.delimiter),
+        },
+        timeout: 120000,
       });
     } catch (err) {
+      // If compiled bundle already exists, never crash startup; continue with existing build
+      if (fs.existsSync(distIndex)) {
+        console.warn('Frontend rebuild skipped or interrupted; continuing with existing compiled build.');
+        return;
+      }
       throw new Error(
         `Failed to compile Angular frontend.\n\nPlease run 'npm run --prefix frontend build' manually.`
       );
@@ -184,7 +257,15 @@ function createMainWindow(startUrl) {
     }
   });
 
-  mainWindow.loadURL(startUrl);
+  // Clear cache before loading so modified frontend assets always reflect immediately
+  mainWindow.webContents.session
+    .clearCache()
+    .catch(() => {})
+    .finally(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(startUrl);
+      }
+    });
 
   mainWindow.once('ready-to-show', () => {
     if (splashWindow && !splashWindow.isDestroyed()) {

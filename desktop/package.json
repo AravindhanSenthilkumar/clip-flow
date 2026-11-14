@@ -6,8 +6,9 @@
   "scripts": {
     "start": "env -u ELECTRON_RUN_AS_NODE electron .",
     "dev": "env -u ELECTRON_RUN_AS_NODE electron . --dev",
+    "build": "npm run build:frontend && npm run build:mac-app",
     "build:frontend": "npm run --prefix ../frontend build",
-    "build:app": "npm run build:frontend && npm start",
+    "build:app": "npm run build && npm start",
     "build:mac-app": "python3 build-mac-app.py",
     "test:backend": "(cd .. && ./.venv/bin/python -m unittest discover -s backend -p \"test_*.py\")",
     "check:electron": "node -e \"require('./backend-manager'); console.log('Desktop backend manager validated OK')\""

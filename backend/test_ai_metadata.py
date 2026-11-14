@@ -84,6 +84,78 @@ Drop your thoughts in the comments below and follow @clipflow for more! #gaming 
         self.assertGreaterEqual(len(result["caption"].split()), 210)
         self.assertIn("gaming, viral, shorts", result["tags"])
 
+    def test_parse_ai_metadata_bullet_points_and_emojis(self):
+        desc_para1 = (
+            "Get ready for an absolutely insane sequence that completely flipped the momentum of the entire match! "
+            "In this highlight, watch closely as quick reflexes, tactical positioning, and rapid decision-making turn a "
+            "guaranteed defeat into an epic, jaw-dropping victory that left every single spectator completely speechless."
+        )
+        desc_points = (
+            "• 🎯 Split-second reaction timing under extreme pressure\n"
+            "• 💥 Flawless execution across multiple consecutive targets in real time\n"
+            "• 🚀 Strategic maneuver that outsmarted the entire opposing defense\n"
+            "• ⚡ Game-changing turnaround that sealed the victory in record time\n"
+            "• 🔥 Exceptional clutch mechanics that showcase masterclass short-form gameplay"
+        )
+        desc_cta = (
+            "Did you expect that finish or would you have played it differently? Drop your hot takes in the comments below! "
+            "Don't forget to smash like and Subscribe to Clipflow for daily viral gaming shorts! 🔔👇"
+        )
+        desc_tags = "#Shorts #Viral #Gaming #Trending #EpicMoments #GTA #GamingCommunity #Highlights #ViralGaming"
+
+        cap_para1 = (
+            "You will not believe what just happened in this round! We were down to the wire with zero room for error, "
+            "and somehow this unbelievable play took place right before our eyes. The energy, the adrenaline, and the "
+            "precision here are simply unmatched across competitive gaming."
+        )
+        cap_points = (
+            "• ✨ Masterclass in clutch positioning and spatial awareness\n"
+            "• 👀 Unbelievable accuracy when it mattered most to seal the round\n"
+            "• 🎮 Instant viral classic play that will go down in the record books\n"
+            "• ⚡ Pure gaming perfection under maximum pressure\n"
+            "• 🚀 High-octane action from start to finish"
+        )
+        cap_cta = (
+            "Tag a friend who needs to see this insane play right now! Would you have pulled this off? Let us know in the "
+            "comments below! ✨ Follow @clipflow for daily high-octane clips and gaming highlights! 👇"
+        )
+        cap_tags = "#reels #viralreels #trendingreels #fyp #explorepage #gamingreels #viral #instadaily #gamingcommunity"
+
+        sample_text = f"""
+TITLE: 🔥 Unbelievable Ending You Can't Miss! #Shorts
+
+DESCRIPTION:
+🔥 {desc_para1}
+
+{desc_points}
+
+{desc_cta}
+
+{desc_tags}
+
+TAGS: gaming, viral, shorts, proplay, highlights
+
+CAPTION:
+😱 {cap_para1}
+
+{cap_points}
+
+{cap_cta}
+
+{cap_tags}
+"""
+        result = _parse_ai_metadata(sample_text)
+        self.assertIn("🔥", result["title"])
+        self.assertIn("🎯", result["description"])
+        self.assertIn("#Shorts #Viral", result["description"])
+        self.assertIn("• 💥", result["description"])
+        self.assertIn("😱", result["caption"])
+        self.assertIn("#reels #viralreels", result["caption"])
+        self.assertGreaterEqual(len(result["description"].split()), 140)
+        self.assertLessEqual(len(result["description"].split()), 200)
+        self.assertGreaterEqual(len(result["caption"].split()), 140)
+        self.assertLessEqual(len(result["caption"].split()), 200)
+
     def test_endpoint_missing_source_returns_404(self):
         response = self.client.post(
             "/api/ai/metadata",
@@ -157,7 +229,7 @@ Drop your thoughts in the comments below and follow @clipflow for more! #gaming 
 
         mock_response = MagicMock()
         mock_response.text = """
-TITLE: Viral AI Short Title
+TITLE: Viral AI Short Title #shorts
 DESCRIPTION: Best video ever! Subscribe!
 TAGS: viral, ai, short
 CAPTION: Instagram caption here #viral
@@ -176,7 +248,7 @@ CAPTION: Instagram caption here #viral
             )
             self.assertEqual(response.status_code, 200)
             data = response.json()
-            self.assertEqual(data["title"], "Viral AI Short Title")
+            self.assertEqual(data["title"], "Viral AI Short Title #gta6")
             self.assertEqual(data["description"], "Best video ever! Subscribe!")
             self.assertEqual(data["tags"], "viral, ai, short")
             self.assertEqual(data["caption"], "Instagram caption here #viral")
