@@ -1061,11 +1061,6 @@ export class App implements OnInit {
       this.showMessage('The selected video file is empty.', 'error');
       return;
     }
-    if (file.size > 4 * 1024 ** 3) {
-      input.value = '';
-      this.showMessage('The video exceeds the 4 GB upload limit.', 'error');
-      return;
-    }
     this.clearMessage();
     this.selectedFile = file;
   }
@@ -2191,7 +2186,7 @@ export class App implements OnInit {
       }
     }
     if (error.status === 413) {
-      return 'The selected video is too large. The upload limit is 4 GB.';
+      return 'The selected video is too large.';
     }
     if (error.status >= 500) {
       return 'The server could not complete this request. Try again; if it continues, contact support.';

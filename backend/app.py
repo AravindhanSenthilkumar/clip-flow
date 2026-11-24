@@ -144,11 +144,11 @@ OAUTH_REDIRECT_URI = os.getenv(
 )
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:4200")
 try:
-    MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(4 * 1024 * 1024 * 1024)))
+    MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", "0"))
 except ValueError as error:
-    raise RuntimeError("MAX_UPLOAD_BYTES must be a positive integer.") from error
-if MAX_UPLOAD_BYTES <= 0:
-    raise RuntimeError("MAX_UPLOAD_BYTES must be a positive integer.")
+    raise RuntimeError("MAX_UPLOAD_BYTES must be a non-negative integer (0 for unlimited).") from error
+if MAX_UPLOAD_BYTES < 0:
+    raise RuntimeError("MAX_UPLOAD_BYTES must be a non-negative integer (0 for unlimited).")
 MAX_SHORT_SECONDS = 180
 MIN_INSTAGRAM_REEL_SECONDS = 3
 MAX_INSTAGRAM_REEL_SECONDS = 900
@@ -672,7 +672,7 @@ async def upload_local_source(file: UploadFile = File(...)) -> dict[str, object]
         with source_path.open("wb") as target:
             while chunk := await file.read(1024 * 1024):
                 total += len(chunk)
-                if total > MAX_UPLOAD_BYTES:
+                if MAX_UPLOAD_BYTES > 0 and total > MAX_UPLOAD_BYTES:
                     limit_gb = MAX_UPLOAD_BYTES / (1024 ** 3)
                     raise HTTPException(
                         status_code=413,
