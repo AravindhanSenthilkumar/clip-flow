@@ -1,4 +1,4 @@
-import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpHeaders, HttpParams } from '@angular/common/http';
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom, Observable, Subscription } from 'rxjs';
@@ -36,10 +36,58 @@ interface NextSlotsResponse {
   slots: NextSlotItem[];
 }
 
+export type AspectRatio = '9:16' | '16:9';
+
+export interface VideoSegment {
+  start: number;
+  end: number;
+}
+
+export interface SubtitleWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+  words: SubtitleWord[];
+}
+
+interface AiSubtitlesResponse {
+  hasAudio: boolean;
+  languageCode: string;
+  languageName: string;
+  confidence: number;
+  engine: string;
+  cues: SubtitleCue[];
+}
+
+interface LogoOption {
+  id: string;
+  name: string;
+  url: string;
+  isDefault: boolean;
+  isBuiltin: boolean;
+}
+
 interface Clip {
   id: number;
   start: number;
   end: number;
+  segments: VideoSegment[];
+  aspectRatio: AspectRatio;
+  logoId: string;
+  aiContentEnabled: boolean;
+  aiPopulated?: boolean;
+  subtitlesEnabled: boolean;
+  subtitleLanguage: string;
+  subtitleLanguageCode: string;
+  subtitleCues: SubtitleCue[];
+  subtitlesLoading: boolean;
+  subtitleError?: string;
   previewTime: number;
   title: string;
   description: string;
@@ -62,6 +110,17 @@ interface InstagramReel {
   id: number;
   start: number;
   end: number;
+  segments: VideoSegment[];
+  aspectRatio: AspectRatio;
+  logoId: string;
+  aiContentEnabled: boolean;
+  aiPopulated?: boolean;
+  subtitlesEnabled: boolean;
+  subtitleLanguage: string;
+  subtitleLanguageCode: string;
+  subtitleCues: SubtitleCue[];
+  subtitlesLoading: boolean;
+  subtitleError?: string;
   previewTime: number;
   caption: string;
   shareToFeed: boolean;
@@ -176,6 +235,38 @@ export class App implements OnInit {
   generatingAllProgress = 0;
   generatingAllTotal = 0;
   isAutoScheduling = false;
+  availableLogos: LogoOption[] = [];
+  defaultLogoId = 'default-logo';
+  logoUploading = false;
+  isSavingLocally = false;
+  localSaveProgress = 0;
+  localSaveTotal = 0;
+  localSaveResultModalOpen = false;
+  localSaveResult: {
+    shortsFolder: string;
+    reelsFolder: string;
+    savedShorts: Array<{
+      id: number;
+      title: string;
+      videoFileName: string;
+      txtFileName: string;
+      videoPath: string;
+      txtPath: string;
+      folder: string;
+      fileSize?: number;
+    }>;
+    savedReels: Array<{
+      id: number;
+      title: string;
+      videoFileName: string;
+      txtFileName: string;
+      videoPath: string;
+      txtPath: string;
+      folder: string;
+      fileSize?: number;
+    }>;
+    message: string;
+  } | null = null;
 
   constructor(
     private readonly http: HttpClient,
@@ -198,6 +289,7 @@ export class App implements OnInit {
     this.refreshYoutubeStatus();
     this.refreshInstagramStatus();
     this.loadOccupiedSlots();
+    this.refreshLogos();
   }
 
   @HostListener('window:focus')
@@ -205,6 +297,7 @@ export class App implements OnInit {
     this.refreshYoutubeStatus();
     this.refreshInstagramStatus();
     this.loadOccupiedSlots();
+    this.refreshLogos();
   }
 
   @HostListener('window:beforeunload', ['$event'])
@@ -347,23 +440,51 @@ export class App implements OnInit {
     }
 
     this.source = parsed.source;
-    this.clips = parsed.clips.map((clip) => ({
-      ...clip,
-      previewTime: clip.start,
-      generated: true,
-      state: 'ready',
-      youtubeState: clip.youtubeState === 'uploaded' ? 'uploaded' : 'ready',
-      progressStage: clip.youtubeState === 'uploaded' ? 'Uploaded' : 'Canceled',
-    }));
-    this.reels = parsed.reels.map((reel) => ({
-      ...reel,
-      caption: typeof reel.caption === 'string' ? reel.caption : '',
-      shareToFeed: typeof reel.shareToFeed === 'boolean' ? reel.shareToFeed : true,
-      previewTime: reel.start,
-      generated: true,
-      state: reel.state === 'uploaded' ? 'uploaded' : reel.renderedId ? 'waiting' : 'waiting',
-      progressStage: reel.state === 'uploaded' ? 'Published to Instagram' : reel.renderedId ? 'Ready to retry' : 'Canceled',
-    }));
+    this.clips = parsed.clips.map((clip) => {
+      const segs = Array.isArray(clip.segments) && clip.segments.length > 0
+        ? clip.segments
+        : [{ start: clip.start, end: clip.end }];
+      return {
+        ...clip,
+        segments: segs,
+        aspectRatio: clip.aspectRatio === '16:9' ? '16:9' : '9:16',
+        logoId: typeof clip.logoId === 'string' && clip.logoId ? clip.logoId : this.defaultLogoId,
+        aiContentEnabled: typeof clip.aiContentEnabled === 'boolean' ? clip.aiContentEnabled : true,
+        subtitlesEnabled: !!clip.subtitlesEnabled,
+        subtitleLanguage: typeof clip.subtitleLanguage === 'string' ? clip.subtitleLanguage : '',
+        subtitleLanguageCode: typeof clip.subtitleLanguageCode === 'string' ? clip.subtitleLanguageCode : '',
+        subtitleCues: Array.isArray(clip.subtitleCues) ? clip.subtitleCues : [],
+        subtitlesLoading: false,
+        previewTime: segs[0].start,
+        generated: true,
+        state: 'ready',
+        youtubeState: clip.youtubeState === 'uploaded' ? 'uploaded' : 'ready',
+        progressStage: clip.youtubeState === 'uploaded' ? 'Uploaded' : 'Canceled',
+      };
+    });
+    this.reels = parsed.reels.map((reel) => {
+      const segs = Array.isArray(reel.segments) && reel.segments.length > 0
+        ? reel.segments
+        : [{ start: reel.start, end: reel.end }];
+      return {
+        ...reel,
+        segments: segs,
+        aspectRatio: reel.aspectRatio === '16:9' ? '16:9' : '9:16',
+        logoId: typeof reel.logoId === 'string' && reel.logoId ? reel.logoId : this.defaultLogoId,
+        aiContentEnabled: typeof reel.aiContentEnabled === 'boolean' ? reel.aiContentEnabled : true,
+        subtitlesEnabled: !!reel.subtitlesEnabled,
+        subtitleLanguage: typeof reel.subtitleLanguage === 'string' ? reel.subtitleLanguage : '',
+        subtitleLanguageCode: typeof reel.subtitleLanguageCode === 'string' ? reel.subtitleLanguageCode : '',
+        subtitleCues: Array.isArray(reel.subtitleCues) ? reel.subtitleCues : [],
+        subtitlesLoading: false,
+        caption: typeof reel.caption === 'string' ? reel.caption : '',
+        shareToFeed: typeof reel.shareToFeed === 'boolean' ? reel.shareToFeed : true,
+        previewTime: segs[0].start,
+        generated: true,
+        state: reel.state === 'uploaded' ? 'uploaded' : reel.renderedId ? 'waiting' : 'waiting',
+        progressStage: reel.state === 'uploaded' ? 'Published to Instagram' : reel.renderedId ? 'Ready to retry' : 'Canceled',
+      };
+    });
     this.clipCount = parsed.clipCount;
     this.resizeMode = 'crop';
     this.completedCount = this.clips.filter((clip) => clip.youtubeState === 'uploaded').length +
@@ -406,6 +527,7 @@ export class App implements OnInit {
         typeof clip.description === 'string' &&
         typeof clip.tags === 'string' &&
         typeof clip.publishAt === 'string' &&
+        (clip.aspectRatio === undefined || clip.aspectRatio === '9:16' || clip.aspectRatio === '16:9') &&
         /^[a-f0-9]{32}$/.test(clip.progressId)) &&
       Array.isArray(snapshot.reels) &&
       snapshot.reels.every((reel) =>
@@ -413,6 +535,7 @@ export class App implements OnInit {
         Number.isInteger(reel.id) &&
         Number.isFinite(reel.start) &&
         Number.isFinite(reel.end) &&
+        (reel.aspectRatio === undefined || reel.aspectRatio === '9:16' || reel.aspectRatio === '16:9') &&
         (reel.caption === undefined || typeof reel.caption === 'string') &&
         (reel.shareToFeed === undefined || typeof reel.shareToFeed === 'boolean') &&
         /^[a-f0-9]{32}$/.test(reel.progressId)) &&
@@ -426,21 +549,295 @@ export class App implements OnInit {
       Date.now() - snapshot.savedAt < 15 * 60 * 1000;
   }
 
+  clipDuration(item: Clip | InstagramReel): number {
+    if (!item.segments || item.segments.length === 0) {
+      return Math.max(0, (item.end ?? 0) - (item.start ?? 0));
+    }
+    return item.segments.reduce((acc, s) => acc + Math.max(0, s.end - s.start), 0);
+  }
+
+  formatSegmentsLabel(segments: VideoSegment[]): string {
+    if (!segments || segments.length === 0) {
+      return '';
+    }
+    if (segments.length === 1) {
+      return `${this.formatTime(segments[0].start)} – ${this.formatTime(segments[0].end)} (${(segments[0].end - segments[0].start).toFixed(1)}s)`;
+    }
+    const cuts = segments.map((s) => `${this.formatTime(s.start)}–${this.formatTime(s.end)}`).join(', ');
+    const total = segments.reduce((acc, s) => acc + Math.max(0, s.end - s.start), 0);
+    return `${segments.length} cuts: ${cuts} (${total.toFixed(1)}s)`;
+  }
+
+  addSegmentToClip(clip: Clip): void {
+    if (clip.segments.length >= 8) {
+      this.showMessage('You can add up to 8 cuts per Short.', 'error');
+      return;
+    }
+    const duration = this.source?.duration ?? 60;
+    const lastSeg = clip.segments[clip.segments.length - 1];
+    let start = lastSeg ? Math.min(duration, lastSeg.end) : 0;
+    let end = Math.min(duration, start + 10);
+    if (end <= start) {
+      start = Math.max(0, duration - 10);
+      end = duration;
+    }
+    clip.segments.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) });
+    this.syncClipBoundaries(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  removeSegmentFromClip(clip: Clip, index: number): void {
+    if (clip.segments.length <= 1) {
+      this.showMessage('A Short must have at least one cut.', 'error');
+      return;
+    }
+    clip.segments.splice(index, 1);
+    this.syncClipBoundaries(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  addSegmentToReel(reel: InstagramReel): void {
+    if (reel.segments.length >= 8) {
+      this.showMessage('You can add up to 8 cuts per Reel.', 'error');
+      return;
+    }
+    const duration = this.source?.duration ?? 60;
+    const lastSeg = reel.segments[reel.segments.length - 1];
+    let start = lastSeg ? Math.min(duration, lastSeg.end) : 0;
+    let end = Math.min(duration, start + 15);
+    if (end <= start) {
+      start = Math.max(0, duration - 15);
+      end = duration;
+    }
+    reel.segments.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) });
+    this.syncReelBoundaries(reel);
+    this.changeDetector.markForCheck();
+  }
+
+  removeSegmentFromReel(reel: InstagramReel, index: number): void {
+    if (reel.segments.length <= 1) {
+      this.showMessage('A Reel must have at least one cut.', 'error');
+      return;
+    }
+    reel.segments.splice(index, 1);
+    this.syncReelBoundaries(reel);
+    this.changeDetector.markForCheck();
+  }
+
+  private syncClipBoundaries(clip: Clip): void {
+    if (clip.segments.length > 0) {
+      clip.start = clip.segments[0].start;
+      clip.end = clip.segments[clip.segments.length - 1].end;
+    }
+  }
+
+  private syncReelBoundaries(reel: InstagramReel): void {
+    if (reel.segments.length > 0) {
+      reel.start = reel.segments[0].start;
+      reel.end = reel.segments[reel.segments.length - 1].end;
+    }
+  }
+
+  setClipAspectRatio(clip: Clip, aspectRatio: AspectRatio): void {
+    if (clip.aspectRatio === aspectRatio) {
+      return;
+    }
+    clip.aspectRatio = aspectRatio;
+    if (clip.youtubeState === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+    }
+    clip.renderedId = undefined;
+    clip.youtubeUrl = undefined;
+    clip.youtubeError = undefined;
+    clip.state = 'ready';
+    clip.youtubeState = 'ready';
+    clip.progressId = this.createProgressId();
+    clip.progressPercent = 0;
+    clip.progressStage = 'Waiting';
+    if (clip.title === `Short ${clip.id}` && aspectRatio === '16:9') {
+      clip.title = `Video ${clip.id}`;
+    } else if (clip.title === `Video ${clip.id}` && aspectRatio === '9:16') {
+      clip.title = `Short ${clip.id}`;
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  setReelAspectRatio(reel: InstagramReel, aspectRatio: AspectRatio): void {
+    if (reel.aspectRatio === aspectRatio) {
+      return;
+    }
+    reel.aspectRatio = aspectRatio;
+    if (reel.state === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+    }
+    reel.renderedId = undefined;
+    reel.fileName = undefined;
+    reel.folder = undefined;
+    reel.downloadUrl = undefined;
+    reel.mediaId = undefined;
+    reel.permalink = undefined;
+    reel.permalinkWarning = undefined;
+    reel.cleanupWarning = undefined;
+    reel.error = undefined;
+    reel.state = 'waiting';
+    reel.progressId = this.createProgressId();
+    reel.progressPercent = 0;
+    reel.progressStage = 'Waiting';
+    this.changeDetector.markForCheck();
+  }
+
+  targetResolutionLabel(aspectRatio: AspectRatio, isInstagramReel = false): string {
+    const isLandscape = aspectRatio === '16:9';
+    const w = this.source?.width ?? 0;
+    const h = this.source?.height ?? 0;
+    const longEdge = Math.max(w, h);
+    const shortEdge = Math.min(w, h);
+    if (!isInstagramReel && (longEdge >= 3840 || shortEdge >= 2160)) {
+      return isLandscape ? '4K · 3840×2160' : '4K · 2160×3840';
+    }
+    if (!isInstagramReel && (longEdge >= 2560 || shortEdge >= 1440)) {
+      return isLandscape ? '1440p · 2560×1440' : '1440p · 1440×2560';
+    }
+    return isLandscape ? '1080p · 1920×1080' : '1080p · 1080×1920';
+  }
+
+  updateClipSegmentBoundary(
+    clip: Clip,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    event: Event,
+    video: HTMLVideoElement,
+  ): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    this.applyClipSegmentChange(clip, segIndex, boundary, value, video);
+  }
+
+  updateClipSegmentFromInput(
+    clip: Clip,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    value: number | null | undefined,
+    video: HTMLVideoElement,
+  ): void {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return;
+    }
+    this.applyClipSegmentChange(clip, segIndex, boundary, Number(value), video);
+  }
+
+  private applyClipSegmentChange(
+    clip: Clip,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    value: number,
+    video: HTMLVideoElement,
+  ): void {
+    if (!clip.segments[segIndex]) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const seg = clip.segments[segIndex];
+    const clamped = Math.max(0, Math.min(duration, value));
+    if (boundary === 'start') {
+      seg.start = Number(clamped.toFixed(2));
+      if (seg.start >= seg.end - 0.5) {
+        seg.end = Math.min(duration, Number((seg.start + 0.5).toFixed(2)));
+        if (seg.end <= seg.start) {
+          seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
+        }
+      }
+    } else {
+      seg.end = Number(clamped.toFixed(2));
+      if (seg.end <= seg.start + 0.5) {
+        seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
+      }
+    }
+    seg.start = Number(seg.start.toFixed(2));
+    seg.end = Number(seg.end.toFixed(2));
+    this.syncClipBoundaries(clip);
+    this.onClipSelectionChanged(clip, boundary, video, boundary === 'start' ? seg.start : seg.end);
+    this.changeDetector.markForCheck();
+  }
+
+  updateReelSegmentBoundary(
+    reel: InstagramReel,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    event: Event,
+    video: HTMLVideoElement,
+  ): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    this.applyReelSegmentChange(reel, segIndex, boundary, value, video);
+  }
+
+  updateReelSegmentFromInput(
+    reel: InstagramReel,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    value: number | null | undefined,
+    video: HTMLVideoElement,
+  ): void {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return;
+    }
+    this.applyReelSegmentChange(reel, segIndex, boundary, Number(value), video);
+  }
+
+  private applyReelSegmentChange(
+    reel: InstagramReel,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    value: number,
+    video: HTMLVideoElement,
+  ): void {
+    if (!reel.segments[segIndex]) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const seg = reel.segments[segIndex];
+    const clamped = Math.max(0, Math.min(duration, value));
+    if (boundary === 'start') {
+      seg.start = Number(clamped.toFixed(2));
+      if (seg.start >= seg.end - 0.5) {
+        seg.end = Math.min(duration, Number((seg.start + 0.5).toFixed(2)));
+        if (seg.end <= seg.start) {
+          seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
+        }
+      }
+    } else {
+      seg.end = Number(clamped.toFixed(2));
+      if (seg.end <= seg.start + 0.5) {
+        seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
+      }
+    }
+    seg.start = Number(seg.start.toFixed(2));
+    seg.end = Number(seg.end.toFixed(2));
+    this.syncReelBoundaries(reel);
+    this.onInstagramSelectionChanged(reel, boundary, video, boundary === 'start' ? seg.start : seg.end);
+    this.changeDetector.markForCheck();
+  }
+
   get durationLabel(): string {
     return this.formatTime(this.source?.duration ?? 0);
   }
 
-  get validTimings(): boolean {
+  get validLocalTimings(): boolean {
     if (!this.source) {
       return false;
     }
     const duration = this.source.duration;
     return this.clips.every((clip) =>
       !this.timingError(clip, duration) &&
-      clip.title.trim().length > 0 &&
       clip.title.trim().length <= 100 &&
       !this.publishTimeError(clip)
     );
+  }
+
+  get validTimings(): boolean {
+    if (!this.validLocalTimings) {
+      return false;
+    }
+    return this.clips.every((clip) => clip.title.trim().length > 0);
   }
 
   get validClips(): boolean {
@@ -457,7 +854,11 @@ export class App implements OnInit {
   }
 
   get anyAiLoading(): boolean {
-    return this.isGeneratingAll || this.clips.some((c) => c.aiLoading) || this.reels.some((r) => r.aiLoading);
+    return (
+      this.isGeneratingAll ||
+      this.clips.some((c) => c.aiLoading || c.subtitlesLoading) ||
+      this.reels.some((r) => r.aiLoading || r.subtitlesLoading)
+    );
   }
 
   get canPublish(): boolean {
@@ -477,6 +878,22 @@ export class App implements OnInit {
       return false;
     }
     if (this.reels.length > 0 && (!this.instagramAccountConnected || !this.instagramHostingConfigured)) {
+      return false;
+    }
+    return true;
+  }
+
+  get canSaveLocal(): boolean {
+    if (this.busy || !this.source || this.anyAiLoading) {
+      return false;
+    }
+    if (this.clips.length === 0 && this.reels.length === 0) {
+      return false;
+    }
+    if (!this.allGenerated) {
+      return false;
+    }
+    if (!this.validLocalTimings || !this.validInstagramRanges) {
       return false;
     }
     return true;
@@ -526,6 +943,349 @@ export class App implements OnInit {
     return '';
   }
 
+  private invalidateClipRender(clip: Clip): void {
+    if (clip.youtubeState === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+    }
+    clip.renderedId = undefined;
+    clip.youtubeUrl = undefined;
+    clip.youtubeError = undefined;
+    clip.state = 'ready';
+    clip.youtubeState = 'ready';
+    clip.progressId = this.createProgressId();
+    clip.progressPercent = 0;
+    clip.progressStage = 'Waiting';
+  }
+
+  private invalidateReelRender(reel: InstagramReel): void {
+    if (reel.state === 'uploaded') {
+      this.completedCount = Math.max(0, this.completedCount - 1);
+    }
+    reel.renderedId = undefined;
+    reel.fileName = undefined;
+    reel.folder = undefined;
+    reel.downloadUrl = undefined;
+    reel.mediaId = undefined;
+    reel.permalink = undefined;
+    reel.permalinkWarning = undefined;
+    reel.cleanupWarning = undefined;
+    reel.error = undefined;
+    reel.state = 'waiting';
+    reel.progressId = this.createProgressId();
+    reel.progressPercent = 0;
+    reel.progressStage = 'Waiting';
+  }
+
+  toggleClipAiContent(clip: Clip, enabled: boolean): void {
+    if (clip.aiContentEnabled === enabled) {
+      return;
+    }
+    clip.aiContentEnabled = enabled;
+    if (!enabled) {
+      if (clip.aiPopulated || clip.title === `Short ${clip.id}` || clip.title === `Video ${clip.id}`) {
+        clip.title = '';
+      }
+      if (clip.aiPopulated) {
+        clip.description = '';
+        clip.tags = '';
+        clip.aiPopulated = false;
+      }
+    } else if (!clip.title.trim()) {
+      clip.title = clip.aspectRatio === '16:9' ? `Video ${clip.id}` : `Short ${clip.id}`;
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  toggleReelAiContent(reel: InstagramReel, enabled: boolean): void {
+    if (reel.aiContentEnabled === enabled) {
+      return;
+    }
+    reel.aiContentEnabled = enabled;
+    if (!enabled && reel.aiPopulated) {
+      reel.caption = '';
+      reel.aiPopulated = false;
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  toggleClipSubtitles(clip: Clip, enabled: boolean): void {
+    if (clip.subtitlesEnabled === enabled) {
+      return;
+    }
+    clip.subtitlesEnabled = enabled;
+    clip.subtitleError = undefined;
+    this.invalidateClipRender(clip);
+    if (enabled && clip.generated && clip.subtitleCues.length === 0) {
+      void this.fetchSubtitlesForItem(clip, `Short ${clip.id}`);
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  toggleReelSubtitles(reel: InstagramReel, enabled: boolean): void {
+    if (reel.subtitlesEnabled === enabled) {
+      return;
+    }
+    reel.subtitlesEnabled = enabled;
+    reel.subtitleError = undefined;
+    this.invalidateReelRender(reel);
+    if (enabled && reel.generated && reel.subtitleCues.length === 0) {
+      void this.fetchSubtitlesForItem(reel, `Reel ${reel.id}`);
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  refreshLogos(notify = false): void {
+    this.http.get<{ logos: LogoOption[]; defaultLogoId: string; folderPath?: string }>('/api/logos').subscribe({
+      next: (response) => {
+        const list = Array.isArray(response?.logos) ? response.logos : [];
+        this.availableLogos = list;
+        this.defaultLogoId =
+          typeof response?.defaultLogoId === 'string' && response.defaultLogoId
+            ? response.defaultLogoId
+            : list[0]?.id ?? 'none';
+
+        const validIds = new Set(list.map((l) => l.id));
+        for (const clip of this.clips) {
+          if (clip.logoId !== 'none' && !validIds.has(clip.logoId)) {
+            clip.logoId = this.defaultLogoId;
+          }
+        }
+        for (const reel of this.reels) {
+          if (reel.logoId !== 'none' && !validIds.has(reel.logoId)) {
+            reel.logoId = this.defaultLogoId;
+          }
+        }
+        if (notify) {
+          this.showMessage(`Loaded ${list.length} logo(s) from the logo/ folder.`, 'info');
+        }
+        this.changeDetector.markForCheck();
+      },
+      error: (err) => {
+        if (notify) {
+          this.showMessage(this.errorText(err, 'Could not scan logo/ folder.'), 'error');
+        }
+      },
+    });
+  }
+
+  selectedLogoUrl(item: Clip | InstagramReel): string | null {
+    if (!item.logoId || item.logoId === 'none') {
+      return null;
+    }
+    const found = this.availableLogos.find((l) => l.id === item.logoId);
+    return found ? found.url : null;
+  }
+
+  selectedLogoName(item: Clip | InstagramReel): string {
+    if (!item.logoId || item.logoId === 'none') {
+      return '';
+    }
+    const found = this.availableLogos.find((l) => l.id === item.logoId);
+    return found ? found.name : item.logoId;
+  }
+
+  setClipLogo(clip: Clip, logoId: string): void {
+    if (clip.logoId === logoId) {
+      return;
+    }
+    clip.logoId = logoId;
+    this.invalidateClipRender(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  setReelLogo(reel: InstagramReel, logoId: string): void {
+    if (reel.logoId === logoId) {
+      return;
+    }
+    reel.logoId = logoId;
+    this.invalidateReelRender(reel);
+    this.changeDetector.markForCheck();
+  }
+
+  async onLogoFileSelected(event: Event, targetItem: Clip | InstagramReel): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (!file) {
+      return;
+    }
+    const supported = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff'];
+    const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
+    if (!supported.includes(ext)) {
+      this.showMessage('Choose a supported logo image: PNG, JPG, JPEG, WebP, GIF, BMP, or TIFF.', 'error');
+      this.changeDetector.markForCheck();
+      return;
+    }
+    if (file.size === 0) {
+      this.showMessage('The selected logo image is empty.', 'error');
+      this.changeDetector.markForCheck();
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      this.showMessage('Logo image must be 25 MB or smaller.', 'error');
+      this.changeDetector.markForCheck();
+      return;
+    }
+
+    this.logoUploading = true;
+    this.changeDetector.markForCheck();
+    try {
+      const formData = new FormData();
+      formData.append('file', file, file.name);
+      const uploaded = await firstValueFrom(this.http.post<LogoOption>('/api/logos/upload', formData));
+      this.availableLogos = [uploaded, ...this.availableLogos.filter((l) => l.id !== uploaded.id)];
+      if ('youtubeState' in targetItem) {
+        this.setClipLogo(targetItem, uploaded.id);
+      } else {
+        this.setReelLogo(targetItem, uploaded.id);
+      }
+      this.showMessage(`Uploaded and selected logo "${uploaded.name}".`, 'success');
+    } catch (error) {
+      this.showMessage(this.errorText(error, 'Could not upload logo image.'), 'error');
+    } finally {
+      this.logoUploading = false;
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  async deleteCustomLogo(logo: LogoOption, event: Event): Promise<void> {
+    event.stopPropagation();
+    if (logo.isBuiltin) {
+      return;
+    }
+    try {
+      await firstValueFrom(this.http.delete(`/api/logos/${logo.id}`));
+      this.availableLogos = this.availableLogos.filter((l) => l.id !== logo.id);
+      const fallbackId = this.defaultLogoId && this.defaultLogoId !== logo.id ? this.defaultLogoId : 'none';
+      for (const clip of this.clips) {
+        if (clip.logoId === logo.id) {
+          this.setClipLogo(clip, fallbackId);
+        }
+      }
+      for (const reel of this.reels) {
+        if (reel.logoId === logo.id) {
+          this.setReelLogo(reel, fallbackId);
+        }
+      }
+      this.showMessage(`Removed custom logo "${logo.name}".`, 'info');
+    } catch (error) {
+      this.showMessage(this.errorText(error, 'Could not delete logo.'), 'error');
+    } finally {
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  onClipSubtitleEdited(clip: Clip): void {
+    this.invalidateClipRender(clip);
+  }
+
+  onReelSubtitleEdited(reel: InstagramReel): void {
+    this.invalidateReelRender(reel);
+  }
+
+  removeClipSubtitleCue(clip: Clip, idx: number): void {
+    clip.subtitleCues.splice(idx, 1);
+    this.invalidateClipRender(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  removeReelSubtitleCue(reel: InstagramReel, idx: number): void {
+    reel.subtitleCues.splice(idx, 1);
+    this.invalidateReelRender(reel);
+    this.changeDetector.markForCheck();
+  }
+
+  async regenerateSubtitles(item: Clip | InstagramReel, label: string): Promise<void> {
+    if (!item.subtitlesEnabled) {
+      item.subtitlesEnabled = true;
+    }
+    if ('youtubeState' in item) {
+      this.invalidateClipRender(item);
+    } else {
+      this.invalidateReelRender(item);
+    }
+    await this.fetchSubtitlesForItem(item, label);
+  }
+
+  private async fetchSubtitlesForItem(item: Clip | InstagramReel, label: string): Promise<void> {
+    if (!this.source) {
+      return;
+    }
+    item.subtitlesLoading = true;
+    item.subtitleError = undefined;
+    this.changeDetector.markForCheck();
+    try {
+      const response = await firstValueFrom(
+        this.http.post<AiSubtitlesResponse>('/api/ai/subtitles', {
+          sourceId: this.source.id,
+          start: item.start,
+          end: item.end,
+          segments: item.segments,
+        }),
+      );
+      if (!response.hasAudio) {
+        item.subtitlesEnabled = false;
+        item.subtitleCues = [];
+        item.subtitleLanguage = '';
+        item.subtitleLanguageCode = '';
+        item.subtitleError = 'No audio track found in this video for subtitles.';
+        return;
+      }
+      item.subtitleLanguage = response.languageName || 'Unknown';
+      item.subtitleLanguageCode = response.languageCode || '';
+      item.subtitleCues = Array.isArray(response.cues) ? response.cues : [];
+      if (item.subtitleCues.length === 0) {
+        item.subtitleError = `Detected audio (${item.subtitleLanguage}), but no spoken dialogue was found in this segment.`;
+      }
+    } catch (error) {
+      const msg = this.errorText(error as HttpErrorResponse);
+      item.subtitleError = `Subtitle generation for ${label} failed: ${msg}`;
+    } finally {
+      item.subtitlesLoading = false;
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  clipElapsedTime(item: Clip | InstagramReel): number {
+    const segments = item.segments && item.segments.length > 0 ? item.segments : [{ start: item.start, end: item.end }];
+    const t = item.previewTime ?? segments[0].start;
+    let elapsed = 0;
+    for (const seg of segments) {
+      if (t <= seg.start) {
+        return elapsed;
+      }
+      if (t < seg.end) {
+        return elapsed + (t - seg.start);
+      }
+      elapsed += Math.max(0, seg.end - seg.start);
+    }
+    return elapsed;
+  }
+
+  activeSubtitleTokens(item: Clip | InstagramReel): { word: string; active: boolean }[] | null {
+    if (!item.subtitlesEnabled || !item.subtitleCues || item.subtitleCues.length === 0) {
+      return null;
+    }
+    const elapsed = this.clipElapsedTime(item);
+    const cue = item.subtitleCues.find((c) => elapsed >= c.start && elapsed <= c.end);
+    if (!cue || !cue.text.trim()) {
+      return null;
+    }
+    const words = cue.words || [];
+    const matchesCueText = words.length > 0 && words.map((w) => w.word).join(' ') === cue.text.trim();
+    if (matchesCueText) {
+      return words.map((w, idx) => {
+        const nextStart = words[idx + 1]?.start ?? cue.end;
+        const active = elapsed >= w.start && elapsed < Math.max(w.end, nextStart);
+        return { word: w.word, active };
+      });
+    }
+    return cue.text
+      .trim()
+      .split(/\s+/)
+      .map((word) => ({ word, active: false }));
+  }
+
   async generateClip(clip: Clip): Promise<void> {
     if (!this.source) {
       return;
@@ -538,35 +1298,90 @@ export class App implements OnInit {
     }
 
     clip.aiLoading = true;
-    this.showMessage(`Analyzing Short ${clip.id} video with AI…`, 'info');
+    const label = clip.aspectRatio === '16:9' ? `Video ${clip.id}` : `Short ${clip.id}`;
+    if (clip.aiContentEnabled) {
+      this.showMessage(
+        clip.subtitlesEnabled
+          ? `Analyzing ${label} video and audio subtitles with AI…`
+          : `Analyzing ${label} video with AI…`,
+        'info',
+      );
+    } else {
+      this.showMessage(
+        clip.subtitlesEnabled
+          ? `Extracting audio subtitles for ${label}…`
+          : `Finalizing ${label} with empty content fields…`,
+        'info',
+      );
+    }
     this.changeDetector.markForCheck();
     try {
-      const metadata = await firstValueFrom(
+      if (!clip.aiContentEnabled) {
+        if (clip.subtitlesEnabled) {
+          await this.fetchSubtitlesForItem(clip, label);
+        }
+        if (clip.aiPopulated || clip.title === `Short ${clip.id}` || clip.title === `Video ${clip.id}`) {
+          clip.title = '';
+        }
+        if (clip.aiPopulated) {
+          clip.description = '';
+          clip.tags = '';
+          clip.aiPopulated = false;
+        }
+        clip.generated = true;
+        if (clip.subtitlesEnabled && clip.subtitleError) {
+          this.showMessage(`${label} ready for manual details, but subtitles failed: ${clip.subtitleError}`, 'info');
+        } else if (clip.subtitlesEnabled && clip.subtitleCues.length > 0) {
+          this.showMessage(`Extracted ${clip.subtitleLanguage} subtitles for ${label}. Fields left empty for manual input.`, 'success');
+        } else {
+          this.showMessage(`${label} ready. Title, description, and tags left empty for manual entry.`, 'success');
+        }
+        return;
+      }
+
+      const metadataPromise = firstValueFrom(
         this.http.post<AiMetadataResponse>('/api/ai/metadata', {
           sourceId: this.source.id,
           start: clip.start,
           end: clip.end,
+          segments: clip.segments,
           clipType: 'short',
+          aspectRatio: clip.aspectRatio,
         }),
       );
-      if (metadata.title) {
-        clip.title = metadata.title;
+      const subtitlePromise = clip.subtitlesEnabled
+        ? this.fetchSubtitlesForItem(clip, label)
+        : Promise.resolve();
+
+      const [metadataResult] = await Promise.allSettled([metadataPromise, subtitlePromise]);
+      if (metadataResult.status === 'fulfilled') {
+        const metadata = metadataResult.value;
+        if (metadata.title) {
+          clip.title = metadata.title;
+        }
+        if (metadata.description) {
+          clip.description = metadata.description;
+        }
+        if (metadata.tags) {
+          clip.tags = metadata.tags;
+        }
+        clip.aiPopulated = true;
+        clip.generated = true;
+        if (clip.subtitlesEnabled && clip.subtitleError) {
+          this.showMessage(`Generated ${label} details, but subtitles encountered an issue: ${clip.subtitleError}`, 'info');
+        } else if (clip.subtitlesEnabled && clip.subtitleCues.length > 0) {
+          this.showMessage(`Generated metadata & ${clip.subtitleLanguage} subtitles for ${label}.`, 'success');
+        } else {
+          this.showMessage(`AI generated title, description, and tags for ${label}.`, 'success');
+        }
+      } else {
+        const message = this.errorText(metadataResult.reason as HttpErrorResponse);
+        this.showMessage(`AI generation for ${label} failed (${message}). You can edit details manually.`, 'error');
+        if (!clip.title.trim()) {
+          clip.title = clip.aspectRatio === '16:9' ? `Video ${clip.id}` : `Short ${clip.id}`;
+        }
+        clip.generated = true;
       }
-      if (metadata.description) {
-        clip.description = metadata.description;
-      }
-      if (metadata.tags) {
-        clip.tags = metadata.tags;
-      }
-      clip.generated = true;
-      this.showMessage(`AI generated title, description, and tags for Short ${clip.id}.`, 'success');
-    } catch (error) {
-      const message = this.errorText(error as HttpErrorResponse);
-      this.showMessage(`AI generation for Short ${clip.id} failed (${message}). You can edit details manually.`, 'error');
-      if (!clip.title.trim()) {
-        clip.title = `Short ${clip.id}`;
-      }
-      clip.generated = true;
     } finally {
       clip.aiLoading = false;
       this.changeDetector.markForCheck();
@@ -579,6 +1394,7 @@ export class App implements OnInit {
   }
 
   async regenerateClipWithAi(clip: Clip): Promise<void> {
+    clip.aiContentEnabled = true;
     clip.generated = false;
     await this.generateClip(clip);
   }
@@ -595,26 +1411,77 @@ export class App implements OnInit {
     }
 
     reel.aiLoading = true;
-    this.showMessage(`Analyzing Reel ${reel.id} video with AI…`, 'info');
+    const label = reel.aspectRatio === '16:9' ? `Video ${reel.id}` : `Reel ${reel.id}`;
+    if (reel.aiContentEnabled) {
+      this.showMessage(
+        reel.subtitlesEnabled
+          ? `Analyzing ${label} video and audio subtitles with AI…`
+          : `Analyzing ${label} video with AI…`,
+        'info',
+      );
+    } else {
+      this.showMessage(
+        reel.subtitlesEnabled
+          ? `Extracting audio subtitles for ${label}…`
+          : `Finalizing ${label} with empty caption…`,
+        'info',
+      );
+    }
     this.changeDetector.markForCheck();
     try {
-      const metadata = await firstValueFrom(
+      if (!reel.aiContentEnabled) {
+        if (reel.subtitlesEnabled) {
+          await this.fetchSubtitlesForItem(reel, label);
+        }
+        if (reel.aiPopulated) {
+          reel.caption = '';
+          reel.aiPopulated = false;
+        }
+        reel.generated = true;
+        if (reel.subtitlesEnabled && reel.subtitleError) {
+          this.showMessage(`${label} ready for manual caption, but subtitles failed: ${reel.subtitleError}`, 'info');
+        } else if (reel.subtitlesEnabled && reel.subtitleCues.length > 0) {
+          this.showMessage(`Extracted ${reel.subtitleLanguage} subtitles for ${label}. Caption left empty for manual input.`, 'success');
+        } else {
+          this.showMessage(`${label} ready. Caption left empty for manual entry.`, 'success');
+        }
+        return;
+      }
+
+      const metadataPromise = firstValueFrom(
         this.http.post<AiMetadataResponse>('/api/ai/metadata', {
           sourceId: this.source.id,
           start: reel.start,
           end: reel.end,
+          segments: reel.segments,
           clipType: 'reel',
+          aspectRatio: reel.aspectRatio,
         }),
       );
-      if (metadata.caption) {
-        reel.caption = metadata.caption;
+      const subtitlePromise = reel.subtitlesEnabled
+        ? this.fetchSubtitlesForItem(reel, label)
+        : Promise.resolve();
+
+      const [metadataResult] = await Promise.allSettled([metadataPromise, subtitlePromise]);
+      if (metadataResult.status === 'fulfilled') {
+        const metadata = metadataResult.value;
+        if (metadata.caption) {
+          reel.caption = metadata.caption;
+        }
+        reel.aiPopulated = true;
+        reel.generated = true;
+        if (reel.subtitlesEnabled && reel.subtitleError) {
+          this.showMessage(`Generated ${label} caption, but subtitles encountered an issue: ${reel.subtitleError}`, 'info');
+        } else if (reel.subtitlesEnabled && reel.subtitleCues.length > 0) {
+          this.showMessage(`Generated caption & ${reel.subtitleLanguage} subtitles for ${label}.`, 'success');
+        } else {
+          this.showMessage(`AI generated caption for ${label}.`, 'success');
+        }
+      } else {
+        const message = this.errorText(metadataResult.reason as HttpErrorResponse);
+        this.showMessage(`AI generation for ${label} failed (${message}). You can enter caption manually.`, 'error');
+        reel.generated = true;
       }
-      reel.generated = true;
-      this.showMessage(`AI generated caption for Reel ${reel.id}.`, 'success');
-    } catch (error) {
-      const message = this.errorText(error as HttpErrorResponse);
-      this.showMessage(`AI generation for Reel ${reel.id} failed (${message}). You can enter caption manually.`, 'error');
-      reel.generated = true;
     } finally {
       reel.aiLoading = false;
       this.changeDetector.markForCheck();
@@ -627,6 +1494,7 @@ export class App implements OnInit {
   }
 
   async regenerateReelWithAi(reel: InstagramReel): Promise<void> {
+    reel.aiContentEnabled = true;
     reel.generated = false;
     await this.generateReel(reel);
   }
@@ -1123,9 +1991,12 @@ export class App implements OnInit {
   }
 
   private uploadLocalFile(file: File): Observable<Source> {
-    const data = new FormData();
-    data.append('file', file, file.name);
-    return this.http.post<Source>('/api/sources/local', data);
+    const headers = new HttpHeaders({
+      'X-File-Name': encodeURIComponent(file.name),
+      'X-File-Size': String(file.size),
+      'Content-Type': file.type || 'application/octet-stream',
+    });
+    return this.http.post<Source>('/api/sources/local', file, { headers });
   }
 
   setClipCount(value: number): void {
@@ -1149,9 +2020,14 @@ export class App implements OnInit {
         ? {
             ...existing,
             id: index + 1,
-            start: Number(start.toFixed(2)),
-            end: Number(end.toFixed(2)),
-            previewTime: Number(start.toFixed(2)),
+            aspectRatio: existing.aspectRatio ?? '9:16',
+            logoId: existing.logoId ?? this.defaultLogoId,
+            start: existing.segments?.[0]?.start ?? Number(start.toFixed(2)),
+            end: existing.segments?.[existing.segments.length - 1]?.end ?? Number(end.toFixed(2)),
+            segments: existing.segments && existing.segments.length > 0
+              ? existing.segments
+              : [{ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) }],
+            previewTime: existing.segments?.[0]?.start ?? Number(start.toFixed(2)),
           }
         : this.createClip(index + 1, start, end);
     });
@@ -1170,12 +2046,27 @@ export class App implements OnInit {
     });
   }
 
-  private createClip(id: number, start: number, end: number): Clip {
+  private createClip(id: number, start: number, end: number, segments?: VideoSegment[]): Clip {
+    const s = Number(start.toFixed(2));
+    const e = Number(end.toFixed(2));
+    const segs = segments && segments.length > 0
+      ? segments.map((seg) => ({ start: Number(seg.start.toFixed(2)), end: Number(seg.end.toFixed(2)) }))
+      : [{ start: s, end: e }];
     return {
       id,
-      start: Number(start.toFixed(2)),
-      end: Number(end.toFixed(2)),
-      previewTime: Number(start.toFixed(2)),
+      start: segs[0].start,
+      end: segs[segs.length - 1].end,
+      segments: segs,
+      aspectRatio: '9:16',
+      logoId: this.defaultLogoId,
+      aiContentEnabled: true,
+      aiPopulated: false,
+      subtitlesEnabled: false,
+      subtitleLanguage: '',
+      subtitleLanguageCode: '',
+      subtitleCues: [],
+      subtitlesLoading: false,
+      previewTime: segs[0].start,
       title: `Short ${id}`,
       description: '',
       tags: '',
@@ -1191,13 +2082,28 @@ export class App implements OnInit {
     };
   }
 
-  private createReel(id: number, start: number = 0, end: number = 30): InstagramReel {
+  private createReel(id: number, start: number = 0, end: number = 30, segments?: VideoSegment[]): InstagramReel {
     const duration = this.source?.duration ?? 30;
+    const s = Number(start.toFixed(2));
+    const e = Number(Math.min(end, duration).toFixed(2));
+    const segs = segments && segments.length > 0
+      ? segments.map((seg) => ({ start: Number(seg.start.toFixed(2)), end: Number(seg.end.toFixed(2)) }))
+      : [{ start: s, end: e }];
     return {
       id,
-      start: Number(start.toFixed(2)),
-      end: Number(Math.min(end, duration).toFixed(2)),
-      previewTime: Number(start.toFixed(2)),
+      start: segs[0].start,
+      end: segs[segs.length - 1].end,
+      segments: segs,
+      aspectRatio: '9:16',
+      logoId: this.defaultLogoId,
+      aiContentEnabled: true,
+      aiPopulated: false,
+      subtitlesEnabled: false,
+      subtitleLanguage: '',
+      subtitleLanguageCode: '',
+      subtitleCues: [],
+      subtitlesLoading: false,
+      previewTime: segs[0].start,
       caption: '',
       shareToFeed: true,
       generated: false,
@@ -1242,7 +2148,12 @@ export class App implements OnInit {
         return {
           ...item,
           id,
-          title: item.title === `Short ${item.id}` ? `Short ${id}` : item.title,
+          title:
+            item.title === `Short ${item.id}`
+              ? `Short ${id}`
+              : item.title === `Video ${item.id}`
+                ? `Video ${id}`
+                : item.title,
         };
       });
     this.clipCount = this.clips.length;
@@ -1299,26 +2210,81 @@ export class App implements OnInit {
   }
 
   initializeClipPreview(clip: Clip, video: HTMLVideoElement): void {
-    this.seekClipPreviewTo(clip, clip.start, video);
+    const start = clip.segments?.[0]?.start ?? clip.start;
+    this.seekClipPreviewTo(clip, start, video);
+  }
+
+  private syncPreviewFrameLoop(item: Clip | InstagramReel, video: HTMLVideoElement): void {
+    const tick = (): void => {
+      if (video.paused || video.ended) {
+        return;
+      }
+      const segments = item.segments && item.segments.length > 0 ? item.segments : [{ start: item.start, end: item.end }];
+      const current = video.currentTime;
+      item.previewTime = current;
+
+      const activeIndex = segments.findIndex((s) => current >= s.start && current < s.end);
+      if (activeIndex === -1) {
+        const passedIndex = segments.findIndex((s, idx) => {
+          const next = segments[idx + 1];
+          return current >= s.end && (!next || current < next.start);
+        });
+        if (passedIndex !== -1) {
+          if (passedIndex + 1 < segments.length) {
+            video.currentTime = segments[passedIndex + 1].start;
+            item.previewTime = segments[passedIndex + 1].start;
+          } else {
+            video.pause();
+            video.currentTime = segments[0].start;
+            item.previewTime = segments[0].start;
+            this.changeDetector.markForCheck();
+            return;
+          }
+        } else if (current < segments[0].start) {
+          video.currentTime = segments[0].start;
+          item.previewTime = segments[0].start;
+        }
+      }
+      this.changeDetector.markForCheck();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
 
   onClipPreviewPlay(clip: Clip, video: HTMLVideoElement): void {
-    if (video.currentTime < clip.start || video.currentTime >= clip.end) {
-      this.seekClipPreviewTo(clip, clip.start, video);
+    const segments = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
+    const isInAnySegment = segments.some((s) => video.currentTime >= s.start && video.currentTime < s.end);
+    if (!isInAnySegment) {
+      this.seekClipPreviewTo(clip, segments[0].start, video);
     }
+    this.syncPreviewFrameLoop(clip, video);
   }
 
   updateClipPreviewTime(clip: Clip, event: Event, video: HTMLVideoElement): void {
-    if (!video.paused && video.currentTime < clip.start) {
-      video.pause();
-      this.seekClipPreviewTo(clip, clip.start, video);
+    const segments = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
+    const current = video.currentTime;
+    clip.previewTime = current;
+    if (video.paused) {
       return;
     }
-    if (!video.paused && video.currentTime >= clip.end) {
-      video.pause();
-      this.seekClipPreviewTo(clip, clip.end, video);
+    const activeIndex = segments.findIndex((s) => current >= s.start && current < s.end);
+    if (activeIndex !== -1) {
+      return;
     }
-    clip.previewTime = video.currentTime;
+    const passedIndex = segments.findIndex((s, idx) => {
+      const next = segments[idx + 1];
+      return current >= s.end && (!next || current < next.start);
+    });
+    if (passedIndex !== -1) {
+      if (passedIndex + 1 < segments.length) {
+        this.seekClipPreviewTo(clip, segments[passedIndex + 1].start, video);
+      } else {
+        video.pause();
+        this.seekClipPreviewTo(clip, segments[0].start, video);
+      }
+    } else if (current < segments[0].start) {
+      this.seekClipPreviewTo(clip, segments[0].start, video);
+    }
   }
 
   private seekClipPreviewTo(clip: Clip, value: number, video: HTMLVideoElement): void {
@@ -1326,35 +2292,50 @@ export class App implements OnInit {
       return;
     }
     const duration = this.source?.duration ?? Number.MAX_SAFE_INTEGER;
-    const start = Math.max(0, Math.min(duration, Number.isFinite(clip.start) ? clip.start : 0));
-    const end = Math.max(start, Math.min(duration, Number.isFinite(clip.end) ? clip.end : start));
-    const time = Math.max(start, Math.min(end, value));
+    const time = Math.max(0, Math.min(duration, value));
     video.currentTime = time;
     clip.previewTime = time;
   }
 
   initializeReelPreview(reel: InstagramReel, video: HTMLVideoElement): void {
-    this.seekReelPreviewTo(reel, reel.start, video);
+    const start = reel.segments?.[0]?.start ?? reel.start;
+    this.seekReelPreviewTo(reel, start, video);
   }
 
   onReelPreviewPlay(reel: InstagramReel, video: HTMLVideoElement): void {
-    if (video.currentTime < reel.start || video.currentTime >= reel.end) {
-      this.seekReelPreviewTo(reel, reel.start, video);
+    const segments = reel.segments && reel.segments.length > 0 ? reel.segments : [{ start: reel.start, end: reel.end }];
+    const isInAnySegment = segments.some((s) => video.currentTime >= s.start && video.currentTime < s.end);
+    if (!isInAnySegment) {
+      this.seekReelPreviewTo(reel, segments[0].start, video);
     }
+    this.syncPreviewFrameLoop(reel, video);
   }
 
   updateReelPreviewTime(reel: InstagramReel, video: HTMLVideoElement): void {
-    if (video.currentTime < reel.start) {
-      video.pause();
-      this.seekReelPreviewTo(reel, reel.start, video);
+    const segments = reel.segments && reel.segments.length > 0 ? reel.segments : [{ start: reel.start, end: reel.end }];
+    const current = video.currentTime;
+    reel.previewTime = current;
+    if (video.paused) {
       return;
     }
-    if (video.currentTime >= reel.end) {
-      video.pause();
-      this.seekReelPreviewTo(reel, reel.end, video);
+    const activeIndex = segments.findIndex((s) => current >= s.start && current < s.end);
+    if (activeIndex !== -1) {
       return;
     }
-    reel.previewTime = video.currentTime;
+    const passedIndex = segments.findIndex((s, idx) => {
+      const next = segments[idx + 1];
+      return current >= s.end && (!next || current < next.start);
+    });
+    if (passedIndex !== -1) {
+      if (passedIndex + 1 < segments.length) {
+        this.seekReelPreviewTo(reel, segments[passedIndex + 1].start, video);
+      } else {
+        video.pause();
+        this.seekReelPreviewTo(reel, segments[0].start, video);
+      }
+    } else if (current < segments[0].start) {
+      this.seekReelPreviewTo(reel, segments[0].start, video);
+    }
   }
 
   private seekReelPreviewTo(reel: InstagramReel, value: number, video: HTMLVideoElement): void {
@@ -1362,9 +2343,7 @@ export class App implements OnInit {
       return;
     }
     const duration = this.source?.duration ?? Number.MAX_SAFE_INTEGER;
-    const start = Math.max(0, Math.min(duration, Number.isFinite(reel.start) ? reel.start : 0));
-    const end = Math.max(start, Math.min(duration, Number.isFinite(reel.end) ? reel.end : start));
-    const time = Math.max(start, Math.min(end, value));
+    const time = Math.max(0, Math.min(duration, value));
     video.currentTime = time;
     reel.previewTime = time;
   }
@@ -1434,6 +2413,7 @@ export class App implements OnInit {
     clip: Clip,
     boundary: 'start' | 'end',
     video: HTMLVideoElement,
+    targetTime?: number,
   ): void {
     if (clip.youtubeState === 'uploaded') {
       this.completedCount = Math.max(0, this.completedCount - 1);
@@ -1447,7 +2427,8 @@ export class App implements OnInit {
     clip.progressPercent = 0;
     clip.progressStage = 'Waiting';
     video.pause();
-    this.seekClipPreviewTo(clip, boundary === 'start' ? clip.start : clip.end, video);
+    const seekTime = targetTime ?? (boundary === 'start' ? clip.start : clip.end);
+    this.seekClipPreviewTo(clip, seekTime, video);
   }
 
   updateReelBoundaryFromInput(
@@ -1515,6 +2496,7 @@ export class App implements OnInit {
     reel: InstagramReel,
     boundary: 'start' | 'end',
     video: HTMLVideoElement,
+    targetTime?: number,
   ): void {
     if (reel.state === 'uploaded') {
       this.completedCount = Math.max(0, this.completedCount - 1);
@@ -1533,7 +2515,8 @@ export class App implements OnInit {
     reel.state = 'waiting';
     reel.error = undefined;
     video.pause();
-    this.seekReelPreviewTo(reel, boundary === 'start' ? reel.start : reel.end, video);
+    const seekTime = targetTime ?? (boundary === 'start' ? reel.start : reel.end);
+    this.seekReelPreviewTo(reel, seekTime, video);
   }
 
   onInstagramPublishOptionsChanged(reel: InstagramReel): void {
@@ -1658,7 +2641,14 @@ export class App implements OnInit {
                 progressId: clip.progressId,
                 start: clip.start,
                 end: clip.end,
+                segments: clip.segments,
                 resizeMode: this.resizeMode,
+                aspectRatio: clip.aspectRatio,
+                logoMode: clip.logoId === 'none' ? 'none' : 'custom',
+                logoId: clip.logoId === 'none' ? null : clip.logoId,
+                subtitlesEnabled: clip.subtitlesEnabled,
+                subtitleLanguage: clip.subtitleLanguage,
+                subtitleCues: clip.subtitlesEnabled ? clip.subtitleCues : [],
               }));
             } finally {
               stopPolling();
@@ -1770,8 +2760,15 @@ export class App implements OnInit {
             progressId: reel.progressId,
             start: reel.start,
             end: reel.end,
+            segments: reel.segments,
             resizeMode: this.resizeMode,
+            aspectRatio: reel.aspectRatio,
             outputType: 'instagram_reel',
+            logoMode: reel.logoId === 'none' ? 'none' : 'custom',
+            logoId: reel.logoId === 'none' ? null : reel.logoId,
+            subtitlesEnabled: reel.subtitlesEnabled,
+            subtitleLanguage: reel.subtitleLanguage,
+            subtitleCues: reel.subtitlesEnabled ? reel.subtitleCues : [],
           }));
         } finally {
           stopPolling();
@@ -1890,11 +2887,12 @@ export class App implements OnInit {
             .filter(Boolean)
             .slice(0, 25),
           publishAt: clip.publishAt ? new Date(clip.publishAt).toISOString() : null,
+          aspectRatio: clip.aspectRatio,
         }));
       } finally {
         stopPolling();
       }
-      if (!this.isUploadResult(uploaded)) {
+      if (!this.isUploadResult(uploaded, clip.aspectRatio)) {
         throw new Error('YouTube returned an invalid upload response. Check your channel before retrying.');
       }
       clip.youtubeState = 'uploaded';
@@ -1990,6 +2988,206 @@ export class App implements OnInit {
     void this.publishShorts();
   }
 
+  async saveLocally(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    if (!this.source || !this.canSaveLocal) {
+      this.showMessage(
+        'Finalize clip timings and ensure valid durations before saving locally.',
+        'error',
+      );
+      return;
+    }
+    this.busy = true;
+    this.isSavingLocally = true;
+    this.clearMessage();
+
+    const unrenderedClips = this.clips.filter((c) => !c.renderedId);
+    const unrenderedReels = this.reels.filter((r) => !r.renderedId);
+    this.localSaveTotal = unrenderedClips.length + unrenderedReels.length;
+    this.localSaveProgress = 0;
+    this.changeDetector.markForCheck();
+
+    try {
+      // 1. Render any unrendered YouTube Shorts
+      for (const clip of unrenderedClips) {
+        clip.state = 'rendering';
+        clip.progressId = this.createProgressId();
+        clip.progressPercent = 0;
+        clip.progressStage = 'Rendering Short…';
+        this.changeDetector.markForCheck();
+
+        const stopPolling = this.startProgressPolling(clip.progressId, (prog) => {
+          clip.progressPercent = prog.percent;
+          clip.progressStage = prog.stage;
+          this.changeDetector.markForCheck();
+        });
+
+        let rendered: RenderedClip;
+        try {
+          rendered = await firstValueFrom(
+            this.http.post<RenderedClip>('/api/shorts/render', {
+              sourceId: this.source.id,
+              progressId: clip.progressId,
+              start: clip.start,
+              end: clip.end,
+              segments: clip.segments,
+              resizeMode: this.resizeMode,
+              aspectRatio: clip.aspectRatio,
+              logoMode: clip.logoId === 'none' ? 'none' : 'custom',
+              logoId: clip.logoId === 'none' ? null : clip.logoId,
+              subtitlesEnabled: clip.subtitlesEnabled,
+              subtitleLanguage: clip.subtitleLanguage,
+              subtitleCues: clip.subtitlesEnabled ? clip.subtitleCues : [],
+            })
+          );
+        } finally {
+          stopPolling();
+        }
+
+        if (!rendered || typeof rendered.id !== 'string') {
+          throw new Error(`Failed to render Short ${clip.id}.`);
+        }
+        clip.renderedId = rendered.id;
+        clip.state = 'ready';
+        clip.progressPercent = 100;
+        clip.progressStage = 'Rendered';
+        this.localSaveProgress += 1;
+        this.changeDetector.markForCheck();
+      }
+
+      // 2. Render any unrendered Instagram Reels
+      for (const reel of unrenderedReels) {
+        reel.state = 'rendering';
+        reel.progressId = this.createProgressId();
+        reel.progressPercent = 0;
+        reel.progressStage = 'Rendering Reel…';
+        this.changeDetector.markForCheck();
+
+        const stopPolling = this.startProgressPolling(reel.progressId, (prog) => {
+          reel.progressPercent = prog.percent;
+          reel.progressStage = prog.stage;
+          this.changeDetector.markForCheck();
+        });
+
+        let rendered: RenderedClip;
+        try {
+          rendered = await firstValueFrom(
+            this.http.post<RenderedClip>('/api/shorts/render', {
+              sourceId: this.source.id,
+              progressId: reel.progressId,
+              start: reel.start,
+              end: reel.end,
+              segments: reel.segments,
+              resizeMode: this.resizeMode,
+              aspectRatio: reel.aspectRatio,
+              outputType: 'instagram_reel',
+              logoMode: reel.logoId === 'none' ? 'none' : 'custom',
+              logoId: reel.logoId === 'none' ? null : reel.logoId,
+              subtitlesEnabled: reel.subtitlesEnabled,
+              subtitleLanguage: reel.subtitleLanguage,
+              subtitleCues: reel.subtitlesEnabled ? reel.subtitleCues : [],
+            })
+          );
+        } finally {
+          stopPolling();
+        }
+
+        if (!rendered || typeof rendered.id !== 'string') {
+          throw new Error(`Failed to render Reel ${reel.id}.`);
+        }
+        reel.renderedId = rendered.id;
+        reel.state = 'waiting';
+        reel.progressPercent = 100;
+        reel.progressStage = 'Rendered';
+        this.localSaveProgress += 1;
+        this.changeDetector.markForCheck();
+      }
+
+      // 3. Export matching files & metadata text files in local backend/data/shorts & backend/data/reels
+      const payload = {
+        sourceId: this.source.id,
+        resizeMode: this.resizeMode,
+        shorts: this.clips.map((c) => ({
+          id: c.id,
+          renderedId: c.renderedId,
+          title: c.title,
+          description: c.description,
+          tags: c.tags,
+          publishAt: c.publishAt,
+          aspectRatio: c.aspectRatio,
+          logoName: this.selectedLogoName(c),
+          subtitlesEnabled: c.subtitlesEnabled,
+          subtitleLanguage: c.subtitleLanguage,
+          subtitleCues: c.subtitlesEnabled ? c.subtitleCues : [],
+          start: c.start,
+          end: c.end,
+          segments: c.segments,
+        })),
+        reels: this.reels.map((r) => ({
+          id: r.id,
+          renderedId: r.renderedId,
+          caption: r.caption,
+          shareToFeed: r.shareToFeed,
+          aspectRatio: r.aspectRatio,
+          logoName: this.selectedLogoName(r),
+          subtitlesEnabled: r.subtitlesEnabled,
+          subtitleLanguage: r.subtitleLanguage,
+          subtitleCues: r.subtitlesEnabled ? r.subtitleCues : [],
+          start: r.start,
+          end: r.end,
+          segments: r.segments,
+        })),
+      };
+
+      const result = await firstValueFrom(
+        this.http.post<any>('/api/export/save-local', payload)
+      );
+
+      this.localSaveResult = result;
+      this.localSaveResultModalOpen = true;
+      this.showMessage(
+        `Successfully saved ${result.savedShorts?.length || 0} Short(s) and ${result.savedReels?.length || 0} Reel(s) to local storage!`,
+        'success'
+      );
+    } catch (error) {
+      this.showMessage(this.errorText(error), 'error');
+    } finally {
+      this.busy = false;
+      this.isSavingLocally = false;
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  async openLocalFolder(folderType: 'shorts' | 'reels'): Promise<void> {
+    try {
+      await firstValueFrom(this.http.post('/api/export/open-folder', { folderType }));
+    } catch (error) {
+      this.showMessage(this.errorText(error), 'error');
+    }
+  }
+
+  closeLocalSaveModal(): void {
+    this.localSaveResultModalOpen = false;
+    this.changeDetector.markForCheck();
+  }
+
+  copyToClipboard(text: string, label: string = 'Text'): void {
+    if (!navigator.clipboard) {
+      this.showMessage(`Clipboard access not available. Path: ${text}`, 'info');
+      return;
+    }
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        this.showMessage(`${label} copied to clipboard!`, 'info');
+      })
+      .catch(() => {
+        this.showMessage(`Could not copy to clipboard.`, 'error');
+      });
+  }
+
   goToStep(step: 1 | 2): void {
     if (this.busy && !this.publishDiscarded) {
       return;
@@ -2036,34 +3234,61 @@ export class App implements OnInit {
   }
 
   timingError(clip: Clip, duration: number): string {
-    if (!Number.isFinite(clip.start) || !Number.isFinite(clip.end)) {
-      return 'Enter valid numeric start and end times.';
+    const segs = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const prefix = segs.length > 1 ? `Cut ${i + 1}: ` : '';
+      if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end)) {
+        return `${prefix}Enter valid numeric start and end times.`;
+      }
+      if (seg.start < 0) {
+        return `${prefix}Start time cannot be negative.`;
+      }
+      if (seg.end <= seg.start) {
+        return `${prefix}End time must be later than start time.`;
+      }
+      if (seg.end > duration) {
+        return `${prefix}End time cannot exceed source duration (${this.durationLabel}).`;
+      }
     }
-    if (clip.start < 0) {
-      return 'Start time cannot be negative.';
+    const total = this.clipDuration(clip);
+    if (clip.aspectRatio !== '16:9' && total > 180) {
+      return `Total duration is ${total.toFixed(1)}s. Each Short (9:16) can be no longer than 3 minutes (180s).`;
     }
-    if (clip.end <= clip.start) {
-      return 'End time must be later than the start time.';
+    if (clip.aspectRatio === '16:9' && total > 43200) {
+      return `Total duration is ${total.toFixed(1)}s. Each 16:9 video can be no longer than 12 hours.`;
     }
-    if (clip.end > duration) {
-      return `End time cannot exceed the source video duration (${this.durationLabel}).`;
-    }
-    if (clip.end - clip.start > 180) {
-      return 'Each Short can be no longer than 3 minutes.';
+    if (total <= 0) {
+      return 'Total duration must be greater than 0.';
     }
     return '';
   }
 
   instagramRangeError(reel: InstagramReel): string {
-    if (!this.source ||
-      !Number.isFinite(reel.start) ||
-      !Number.isFinite(reel.end) ||
-      reel.start < 0 ||
-      reel.end > this.source.duration ||
-      reel.end <= reel.start ||
-      reel.end - reel.start < 3 ||
-      reel.end - reel.start > 900) {
-      return 'Choose a range from 3 seconds to 15 minutes within the source video.';
+    if (!this.source) {
+      return 'Choose a source video first.';
+    }
+    const duration = this.source.duration;
+    const segs = reel.segments && reel.segments.length > 0 ? reel.segments : [{ start: reel.start, end: reel.end }];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const prefix = segs.length > 1 ? `Cut ${i + 1}: ` : '';
+      if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end)) {
+        return `${prefix}Enter valid numeric start and end times.`;
+      }
+      if (seg.start < 0) {
+        return `${prefix}Start time cannot be negative.`;
+      }
+      if (seg.end <= seg.start) {
+        return `${prefix}End time must be later than start time.`;
+      }
+      if (seg.end > duration) {
+        return `${prefix}End time cannot exceed source duration (${this.durationLabel}).`;
+      }
+    }
+    const total = this.clipDuration(reel);
+    if (total < 3 || total > 900) {
+      return `Total duration is ${total.toFixed(1)}s. Choose a range from 3 seconds to 15 minutes.`;
     }
     return '';
   }
@@ -2136,11 +3361,15 @@ export class App implements OnInit {
     }
   }
 
-  private isUploadResult(value: UploadResult): boolean {
-    return !!value &&
-      typeof value.videoId === 'string' &&
-      /^[A-Za-z0-9_-]{11}$/.test(value.videoId) &&
-      value.url === `https://www.youtube.com/shorts/${value.videoId}`;
+  private isUploadResult(value: UploadResult, aspectRatio: AspectRatio = '9:16'): boolean {
+    if (!value || typeof value.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(value.videoId)) {
+      return false;
+    }
+    const shortsUrl = `https://www.youtube.com/shorts/${value.videoId}`;
+    const watchUrl = `https://www.youtube.com/watch?v=${value.videoId}`;
+    return aspectRatio === '16:9'
+      ? value.url === watchUrl || value.url === shortsUrl
+      : value.url === shortsUrl || value.url === watchUrl;
   }
 
   private errorText(error: unknown, fallback = 'The request could not be completed. Please try again.'): string {

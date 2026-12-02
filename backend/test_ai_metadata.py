@@ -6,8 +6,10 @@ from fastapi.testclient import TestClient
 
 from backend.app import (
     AiMetadataRequest,
+    VideoSegment,
     VideoSource,
     _parse_ai_metadata,
+    _sample_storyboard_timestamps,
     _sources,
     app,
 )
@@ -365,7 +367,18 @@ CAPTION: Test Caption
             _sources.pop(fake_id, None)
             fake_path.unlink(missing_ok=True)
 
-
+    def test_sample_storyboard_timestamps_multi_segment(self):
+        segs = [VideoSegment(start=10.0, end=20.0), VideoSegment(start=100.0, end=130.0)]
+        timestamps = _sample_storyboard_timestamps(segs, source_duration=200.0, target_samples=24)
+        self.assertEqual(len(timestamps), 24)
+        self.assertTrue(all(
+            (10.0 <= t <= 20.0) or (100.0 <= t <= 130.0)
+            for t in timestamps
+        ))
+        first_seg_count = sum(1 for t in timestamps if t <= 20.0)
+        second_seg_count = sum(1 for t in timestamps if t >= 100.0)
+        self.assertEqual(first_seg_count, 6)
+        self.assertEqual(second_seg_count, 18)
 
 
 if __name__ == "__main__":

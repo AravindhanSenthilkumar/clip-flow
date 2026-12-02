@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import logging
 import mimetypes
@@ -8,6 +10,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -16,8 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from typing import Literal
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Literal
+from urllib.parse import parse_qs, unquote, urlparse
 
 import cloudinary
 import cloudinary.uploader
@@ -39,6 +42,13 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
+from backend.subtitles import (
+    build_subtitle_ffconcat_overlay,
+    extract_clip_audio_wav,
+    format_cues_as_srt,
+    transcribe_clip_audio,
+)
+
 
 ROOT = Path(__file__).resolve().parent
 logger = logging.getLogger("clipflow.api")
@@ -47,7 +57,12 @@ DATA_DIR = ROOT / "data"
 SOURCE_DIR = DATA_DIR / "sources"
 OUTPUT_DIR = DATA_DIR / "shorts"
 INSTAGRAM_REEL_DIR = DATA_DIR / "instagram-reels"
+REEL_DIR = DATA_DIR / "reels"
 AI_GRID_DIR = DATA_DIR / "ai_grids"
+SUBTITLES_TMP_DIR = DATA_DIR / "subtitles_tmp"
+LOGO_DIR = DATA_DIR / "logos"
+ALLOWED_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff"}
+MAX_LOGO_BYTES = 25 * 1024 * 1024
 GEMINI_DEFAULT_API_KEY = "AQ.Ab8RN6K6WSOQcNxBaEogZvo5hUc7tDM7pHEKlep8ybdfjfV57g"
 
 
@@ -150,6 +165,7 @@ except ValueError as error:
 if MAX_UPLOAD_BYTES < 0:
     raise RuntimeError("MAX_UPLOAD_BYTES must be a non-negative integer (0 for unlimited).")
 MAX_SHORT_SECONDS = 180
+MAX_VIDEO_SECONDS = 43200  # 12 hours max for 16:9 standard YouTube videos
 MIN_INSTAGRAM_REEL_SECONDS = 3
 MAX_INSTAGRAM_REEL_SECONDS = 900
 MAX_INSTAGRAM_REEL_BYTES = 300 * 1024 * 1024
@@ -180,6 +196,8 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 INSTAGRAM_REEL_DIR.mkdir(parents=True, exist_ok=True)
+REEL_DIR.mkdir(parents=True, exist_ok=True)
+LOGO_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Clipflow Studio API", version="1.0.0")
 
@@ -389,13 +407,38 @@ class YoutubeSourceRequest(BaseModel):
     rights_confirmed: bool
 
 
+class VideoSegment(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class SubtitleWordItem(BaseModel):
+    word: str = Field(max_length=120)
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+
+
+class SubtitleCueItem(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str = Field(max_length=500)
+    words: list[SubtitleWordItem] = Field(default_factory=list)
+
+
 class RenderRequest(BaseModel):
     sourceId: str
     progressId: str = Field(default_factory=lambda: uuid.uuid4().hex, pattern=r"^[a-f0-9]{32}$")
-    start: float = Field(ge=0)
-    end: float = Field(gt=0)
+    start: float | None = None
+    end: float | None = None
+    segments: list[VideoSegment] = Field(default_factory=list)
     resizeMode: Literal["crop", "fit"] = "crop"
+    aspectRatio: Literal["9:16", "16:9"] = "9:16"
     outputType: Literal["youtube_short", "instagram_reel"] = "youtube_short"
+    logoMode: Literal["default", "custom", "none"] = "default"
+    logoId: str | None = None
+    subtitlesEnabled: bool = False
+    subtitleLanguage: str = ""
+    subtitleCues: list[SubtitleCueItem] = Field(default_factory=list)
 
 
 class YoutubeUploadRequest(BaseModel):
@@ -405,6 +448,7 @@ class YoutubeUploadRequest(BaseModel):
     description: str = Field(default="", max_length=5000)
     tags: list[str] = Field(default_factory=list, max_length=100)
     publishAt: datetime | None = None
+    aspectRatio: Literal["9:16", "16:9"] = "9:16"
 
 
 class InstagramUploadRequest(BaseModel):
@@ -420,9 +464,11 @@ class CancelTasksRequest(BaseModel):
 
 class AiMetadataRequest(BaseModel):
     sourceId: str = Field(min_length=1)
-    start: float = Field(ge=0)
-    end: float = Field(gt=0)
+    start: float | None = None
+    end: float | None = None
+    segments: list[VideoSegment] = Field(default_factory=list)
     clipType: Literal["short", "reel"] = "short"
+    aspectRatio: Literal["9:16", "16:9"] = "9:16"
 
 
 class AiMetadataResponse(BaseModel):
@@ -430,6 +476,65 @@ class AiMetadataResponse(BaseModel):
     description: str = ""
     tags: str = ""
     caption: str = ""
+
+
+class AiSubtitlesRequest(BaseModel):
+    sourceId: str = Field(min_length=1)
+    start: float | None = None
+    end: float | None = None
+    segments: list[VideoSegment] = Field(default_factory=list)
+
+
+class AiSubtitlesResponse(BaseModel):
+    hasAudio: bool = True
+    languageCode: str = "unknown"
+    languageName: str = "Unknown"
+    confidence: float = 0.0
+    engine: str = "whisper"
+    cues: list[SubtitleCueItem] = Field(default_factory=list)
+
+
+class LocalExportShortItem(BaseModel):
+    id: int
+    renderedId: str | None = None
+    title: str = ""
+    description: str = ""
+    tags: str = ""
+    publishAt: str = ""
+    aspectRatio: Literal["9:16", "16:9"] = "9:16"
+    logoName: str = ""
+    subtitlesEnabled: bool = False
+    subtitleLanguage: str = ""
+    subtitleCues: list[SubtitleCueItem] = Field(default_factory=list)
+    start: float | None = None
+    end: float | None = None
+    segments: list[VideoSegment] = Field(default_factory=list)
+
+
+class LocalExportReelItem(BaseModel):
+    id: int
+    renderedId: str | None = None
+    caption: str = ""
+    shareToFeed: bool = True
+    aspectRatio: Literal["9:16", "16:9"] = "9:16"
+    logoName: str = ""
+    subtitlesEnabled: bool = False
+    subtitleLanguage: str = ""
+    subtitleCues: list[SubtitleCueItem] = Field(default_factory=list)
+    start: float | None = None
+    end: float | None = None
+    segments: list[VideoSegment] = Field(default_factory=list)
+
+
+class LocalExportRequest(BaseModel):
+    sourceId: str | None = None
+    resizeMode: str = "crop"
+    shorts: list[LocalExportShortItem] = Field(default_factory=list)
+    reels: list[LocalExportReelItem] = Field(default_factory=list)
+
+
+class OpenFolderRequest(BaseModel):
+    folderType: Literal["shorts", "reels"] = "shorts"
 
 
 def _parse_ai_metadata(text: str) -> dict[str, str]:
@@ -527,6 +632,23 @@ def _probe_video(path: Path) -> tuple[float, int, int, tuple[str, ...]]:
     except (OSError, ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as error:
         logger.exception("Could not inspect video: %s", path)
         raise HTTPException(status_code=422, detail="Could not read this video. Check that it is a valid, supported video file.") from error
+
+
+def _has_audio_stream(path: Path) -> bool:
+    try:
+        command = [
+            _ffmpeg_path("ffprobe"),
+            "-v", "error",
+            "-select_streams", "a:0",
+            "-show_entries", "stream=index",
+            "-of", "json",
+            str(path),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+        details = json.loads(result.stdout)
+        return len(details.get("streams", [])) > 0
+    except Exception:
+        return False
 
 
 def _source_response(source: VideoSource) -> dict[str, object]:
@@ -659,35 +781,138 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/api/sources/local")
-async def upload_local_source(file: UploadFile = File(...)) -> dict[str, object]:
-    filename = Path(file.filename or "video").name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in ALLOWED_VIDEO_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Choose a supported video file (MP4, MOV, MKV, WebM or AVI).")
+def _format_gb(num_bytes: int) -> float:
+    return num_bytes / (1024 ** 3)
 
-    source_path = SOURCE_DIR / f"{uuid.uuid4().hex}{suffix}"
-    total = 0
+
+def _check_upload_disk_space(expected_bytes: int | None) -> None:
+    SOURCE_DIR.mkdir(parents=True, exist_ok=True)
+    if expected_bytes is None or expected_bytes <= 0:
+        return
     try:
-        with source_path.open("wb") as target:
-            while chunk := await file.read(1024 * 1024):
-                total += len(chunk)
-                if MAX_UPLOAD_BYTES > 0 and total > MAX_UPLOAD_BYTES:
-                    limit_gb = MAX_UPLOAD_BYTES / (1024 ** 3)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"The video exceeds the {limit_gb:g} GB upload limit.",
-                    )
-                target.write(chunk)
-    except HTTPException:
-        _delete_partial_file(source_path)
-        raise
-    except OSError as error:
-        _delete_partial_file(source_path)
-        logger.exception("Could not save uploaded video.")
-        raise HTTPException(status_code=500, detail="Could not save the selected video. Check available disk space and try again.") from error
-    finally:
-        await file.close()
+        free_bytes = shutil.disk_usage(SOURCE_DIR).free
+    except OSError:
+        return
+    if expected_bytes > free_bytes:
+        raise HTTPException(
+            status_code=507,
+            detail=(
+                f"Not enough free disk space to save this video "
+                f"(needs {_format_gb(expected_bytes):.2f} GB, only {_format_gb(free_bytes):.2f} GB free). "
+                "Free up disk space or remove old videos in backend/data/sources and try again."
+            ),
+        )
+
+
+def _raise_upload_os_error(error: OSError) -> None:
+    try:
+        free_gb = _format_gb(shutil.disk_usage(SOURCE_DIR).free)
+        free_note = f" Available disk space: {free_gb:.2f} GB."
+    except OSError:
+        free_note = ""
+    if error.errno == errno.ENOSPC:
+        raise HTTPException(
+            status_code=507,
+            detail=(
+                f"Not enough free disk space to save the selected video.{free_note} "
+                "Free up disk space or remove old videos in backend/data/sources and try again."
+            ),
+        ) from error
+    reason = error.strerror or type(error).__name__
+    raise HTTPException(
+        status_code=500,
+        detail=f"Could not save the selected video ({reason}).{free_note}",
+    ) from error
+
+
+@app.post("/api/sources/local")
+async def upload_local_source(request: Request) -> dict[str, object]:
+    SOURCE_DIR.mkdir(parents=True, exist_ok=True)
+    content_type = (request.headers.get("content-type") or "").lower()
+
+    if not content_type.startswith("multipart/form-data"):
+        raw_name = request.headers.get("x-file-name") or ""
+        filename = Path(unquote(raw_name) or "video").name
+        suffix = Path(filename).suffix.lower()
+        if suffix not in ALLOWED_VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=415, detail="Choose a supported video file (MP4, MOV, MKV, WebM or AVI).")
+
+        expected_size: int | None = None
+        for header_name in ("x-file-size", "content-length"):
+            raw_size = request.headers.get(header_name)
+            if raw_size and raw_size.isdigit():
+                expected_size = int(raw_size)
+                break
+
+        if MAX_UPLOAD_BYTES > 0 and expected_size is not None and expected_size > MAX_UPLOAD_BYTES:
+            limit_gb = _format_gb(MAX_UPLOAD_BYTES)
+            raise HTTPException(status_code=413, detail=f"The video exceeds the {limit_gb:g} GB upload limit.")
+
+        _check_upload_disk_space(expected_size)
+
+        source_path = SOURCE_DIR / f"{uuid.uuid4().hex}{suffix}"
+        total = 0
+        try:
+            with source_path.open("wb") as target:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if MAX_UPLOAD_BYTES > 0 and total > MAX_UPLOAD_BYTES:
+                        limit_gb = _format_gb(MAX_UPLOAD_BYTES)
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"The video exceeds the {limit_gb:g} GB upload limit.",
+                        )
+                    target.write(chunk)
+        except HTTPException:
+            _delete_partial_file(source_path)
+            raise
+        except OSError as error:
+            _delete_partial_file(source_path)
+            logger.exception("Could not save streamed uploaded video.")
+            _raise_upload_os_error(error)
+    else:
+        try:
+            form = await request.form()
+        except OSError as error:
+            logger.exception("Could not buffer multipart uploaded video.")
+            _raise_upload_os_error(error)
+
+        uploaded = form.get("file")
+        if uploaded is None or not hasattr(uploaded, "read"):
+            raise HTTPException(status_code=422, detail="Choose a video file to upload.")
+
+        filename = Path(getattr(uploaded, "filename", None) or "video").name
+        suffix = Path(filename).suffix.lower()
+        if suffix not in ALLOWED_VIDEO_EXTENSIONS:
+            await uploaded.close()
+            raise HTTPException(status_code=415, detail="Choose a supported video file (MP4, MOV, MKV, WebM or AVI).")
+
+        _check_upload_disk_space(getattr(uploaded, "size", None))
+
+        source_path = SOURCE_DIR / f"{uuid.uuid4().hex}{suffix}"
+        total = 0
+        try:
+            with source_path.open("wb") as target:
+                while chunk := await uploaded.read(1024 * 1024):
+                    total += len(chunk)
+                    if MAX_UPLOAD_BYTES > 0 and total > MAX_UPLOAD_BYTES:
+                        limit_gb = _format_gb(MAX_UPLOAD_BYTES)
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"The video exceeds the {limit_gb:g} GB upload limit.",
+                        )
+                    target.write(chunk)
+        except HTTPException:
+            _delete_partial_file(source_path)
+            raise
+        except OSError as error:
+            _delete_partial_file(source_path)
+            logger.exception("Could not save uploaded video.")
+            _raise_upload_os_error(error)
+        finally:
+            await uploaded.close()
 
     if total == 0:
         _delete_partial_file(source_path)
@@ -805,41 +1030,136 @@ def get_source_file(source_id: str) -> FileResponse:
     return FileResponse(source.path, filename=source.name, media_type=media_type)
 
 
+def _resolve_and_validate_segments(
+    segments: list[VideoSegment],
+    start: float | None,
+    end: float | None,
+    source_duration: float,
+) -> tuple[list[VideoSegment], float]:
+    """Validate and normalize multi-cut or single-range timing segments."""
+    resolved_segments: list[VideoSegment] = []
+    if segments:
+        resolved_segments = list(segments)
+    elif start is not None and end is not None:
+        resolved_segments = [VideoSegment(start=start, end=end)]
+    if not resolved_segments:
+        raise HTTPException(status_code=422, detail="At least one timing segment is required.")
+
+    for idx, seg in enumerate(resolved_segments):
+        if seg.start < 0:
+            raise HTTPException(status_code=422, detail=f"Cut {idx + 1} start time cannot be negative.")
+        if seg.end <= seg.start:
+            raise HTTPException(status_code=422, detail=f"Cut {idx + 1} end time must be greater than start time.")
+        if seg.end > source_duration:
+            raise HTTPException(status_code=422, detail=f"Cut {idx + 1} end time exceeds the source video duration.")
+
+    total_duration = sum(seg.end - seg.start for seg in resolved_segments)
+    if total_duration <= 0:
+        raise HTTPException(status_code=422, detail="Invalid clip range: total duration must be greater than zero.")
+    return resolved_segments, total_duration
+
+
+def _sample_storyboard_timestamps(
+    segments: list[VideoSegment],
+    source_duration: float,
+    target_samples: int = 24,
+) -> list[float]:
+    """Choose evenly distributed timestamps across all selected cuts for fast storyboard extraction."""
+    total_dur = sum(max(0.0, s.end - s.start) for s in segments)
+    if total_dur <= 0:
+        return [0.0]
+
+    # Proportional integer allocation ensuring every cut receives at least 1 sample
+    counts: list[int] = []
+    remaining = target_samples
+    for idx, seg in enumerate(segments):
+        if idx == len(segments) - 1:
+            count = max(1, remaining)
+        else:
+            share = round(((seg.end - seg.start) / total_dur) * target_samples)
+            left_segs = len(segments) - idx - 1
+            count = max(1, min(share, remaining - left_segs))
+        counts.append(count)
+        remaining -= count
+
+    max_safe_time = max(0.0, source_duration - 0.25)
+    timestamps: list[float] = []
+    for seg, count in zip(segments, counts):
+        seg_start = max(0.0, seg.start)
+        seg_end = min(seg.end, max_safe_time) if max_safe_time > seg_start else seg.end
+        seg_span = max(0.0, seg_end - seg_start)
+        for i in range(count):
+            frac = (i + 0.5) / count if count > 1 else 0.5
+            t = seg_start + frac * seg_span
+            timestamps.append(max(0.0, min(t, seg_end)))
+    return timestamps
+
+
 @app.post("/api/ai/metadata", response_model=AiMetadataResponse)
 def generate_ai_metadata(request: AiMetadataRequest) -> AiMetadataResponse:
     source = _sources.get(request.sourceId)
     if not source or not source.path.is_file():
         raise HTTPException(status_code=404, detail="This source is no longer available. Load the video again.")
 
-    start = max(0.0, float(request.start))
-    end = min(source.duration, float(request.end))
-    clip_duration = end - start
-    if clip_duration <= 0:
-        raise HTTPException(status_code=422, detail="Invalid clip range: end time must be greater than start time.")
+    resolved_segments, total_clip_duration = _resolve_and_validate_segments(
+        request.segments,
+        request.start,
+        request.end,
+        source.duration,
+    )
+    clip_duration = total_clip_duration
 
     AI_GRID_DIR.mkdir(parents=True, exist_ok=True)
     temp_grid_name = f"grid_{uuid.uuid4().hex}.jpg"
     grid_path = AI_GRID_DIR / temp_grid_name
 
-    max_grid_frames = 12 * 10
-    frame_rate = min(2.0, max(0.01, (max_grid_frames - 1) / max(0.5, clip_duration)))
-    ffmpeg_cmd = [
-        _ffmpeg_path("ffmpeg"),
-        "-hide_banner", "-loglevel", "error", "-y",
-        "-ss", f"{start:.3f}",
-        "-to", f"{end:.3f}",
-        "-i", str(source.path),
-        "-vf", f"fps={frame_rate:.8f},scale=512:288,tile=12x10",
+    timestamps = _sample_storyboard_timestamps(resolved_segments, source.duration, target_samples=24)
+    sample_count = len(timestamps)
+    cols = 6
+    rows = max(1, (sample_count + cols - 1) // cols)
+
+    ffmpeg_cmd = [_ffmpeg_path("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
+    sample_filters: list[str] = []
+    concat_ins: list[str] = []
+    for idx, ts in enumerate(timestamps):
+        ffmpeg_cmd.extend(["-ss", f"{ts:.3f}", "-t", "1.0", "-i", str(source.path)])
+        sample_filters.append(f"[{idx}:v]trim=end_frame=1,scale=512:288,setpts=PTS-STARTPTS[v{idx}]")
+        concat_ins.append(f"[v{idx}]")
+
+    filter_graph = ";".join(sample_filters) + f";{''.join(concat_ins)}concat=n={sample_count}:v=1:a=0,tile={cols}x{rows}"
+    ffmpeg_cmd.extend([
+        "-filter_complex", filter_graph,
         "-frames:v", "1",
         "-q:v", "2",
         str(grid_path),
-    ]
+    ])
 
     try:
-        subprocess.run(ffmpeg_cmd, check=True, capture_output=True, text=True, timeout=60)
+        subprocess.run(ffmpeg_cmd, check=True, capture_output=True, text=True, timeout=120)
     except subprocess.CalledProcessError as err:
-        logger.error("FFmpeg storyboard grid error: %s", err.stderr)
-        raise HTTPException(status_code=500, detail="Could not extract video storyboard frame.")
+        logger.warning("Fast multi-seek storyboard failed (%s); falling back to keyframe scan.", err.stderr)
+        seg0 = resolved_segments[0]
+        seg0_dur = max(0.5, seg0.end - seg0.start)
+        fallback_cmd = [
+            _ffmpeg_path("ffmpeg"),
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-skip_frame", "nokey",
+            "-ss", f"{seg0.start:.3f}",
+            "-t", f"{seg0_dur:.3f}",
+            "-i", str(source.path),
+            "-fps_mode", "vfr",
+            "-vf", f"scale=512:288,tile={cols}x{rows}",
+            "-frames:v", "1",
+            "-q:v", "2",
+            str(grid_path),
+        ]
+        try:
+            subprocess.run(fallback_cmd, check=True, capture_output=True, text=True, timeout=120)
+        except subprocess.CalledProcessError as fb_err:
+            logger.error("FFmpeg storyboard grid error: %s", fb_err.stderr)
+            raise HTTPException(status_code=500, detail="Could not extract video storyboard frame.")
+        except subprocess.TimeoutExpired:
+            raise HTTPException(status_code=504, detail="Timed out while generating video storyboard.")
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="Timed out while generating video storyboard.")
 
@@ -854,7 +1174,10 @@ def generate_ai_metadata(request: AiMetadataRequest) -> AiMetadataResponse:
         logger.error("Failed to initialize Gemini client: %s", err)
         raise HTTPException(status_code=500, detail=f"Could not initialize AI client: {err}")
 
-    prompt = f"""You are the world's foremost Grand Theft Auto VI (GTA 6 / Grand Theft Auto 6) gameplay expert, master gaming strategist, and viral short-form copywriter. You are analyzing actual GTA 6 GAMEPLAY video footage captured from the game.
+    is_landscape = request.aspectRatio == "16:9"
+    format_label = "widescreen 16:9 YouTube gameplay video" if is_landscape else "short-form vertical gameplay clip"
+
+    prompt = f"""You are the world's foremost Grand Theft Auto VI (GTA 6 / Grand Theft Auto 6) gameplay expert, master gaming strategist, and viral copywriter. You are analyzing actual GTA 6 GAMEPLAY video footage captured from the game for a {format_label}.
 
 The attached image is a storyboard grid showing consecutive frames from the gameplay clip. The clip is {clip_duration:.1f} seconds long.
 
@@ -901,11 +1224,24 @@ CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points des
     uploaded_file = None
     try:
         uploaded_file = client.files.upload(file=str(grid_path))
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=[uploaded_file, prompt],
-        )
-        raw_text = (response.text or "").strip()
+        raw_text = ""
+        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+        last_err = None
+        for attempt_model in models_to_try:
+            try:
+                response = client.models.generate_content(
+                    model=attempt_model,
+                    contents=[uploaded_file, prompt],
+                )
+                raw_text = (response.text or "").strip()
+                if raw_text:
+                    break
+            except Exception as attempt_err:
+                last_err = attempt_err
+                logger.warning("Gemini model %s failed: %s", attempt_model, attempt_err)
+                continue
+        if not raw_text:
+            raise last_err or RuntimeError("No response from AI models")
     except Exception as err:
         logger.error("Gemini API call failed: %s", err)
         raise HTTPException(status_code=502, detail=f"AI metadata generation failed: {err}")
@@ -918,7 +1254,11 @@ CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points des
         _delete_partial_file(grid_path)
 
     parsed = _parse_ai_metadata(raw_text)
-    title = parsed["title"] or f"GTA 6 Short {start:.0f}s-{end:.0f}s"
+    start_disp = resolved_segments[0].start
+    end_disp = resolved_segments[-1].end
+    cuts_suffix = f" ({len(resolved_segments)} cuts)" if len(resolved_segments) > 1 else ""
+    fallback_prefix = "GTA 6 Video" if request.aspectRatio == "16:9" else "GTA 6 Short"
+    title = parsed["title"] or f"{fallback_prefix} {start_disp:.0f}s-{end_disp:.0f}s{cuts_suffix}"
     if re.search(r"#shorts?\b", title, flags=re.IGNORECASE):
         title = re.sub(r"#shorts?\b", "#gta6", title, flags=re.IGNORECASE)
     elif "#gta6" not in title.lower() and request.clipType == "short":
@@ -954,88 +1294,631 @@ CAPTION: <well-structured 150-180 word caption in multiple paragraphs/points des
     )
 
 
+@app.post("/api/ai/subtitles", response_model=AiSubtitlesResponse)
+def generate_ai_subtitles(request: AiSubtitlesRequest) -> AiSubtitlesResponse:
+    source = _sources.get(request.sourceId)
+    if not source or not source.path.is_file():
+        raise HTTPException(status_code=404, detail="This source is no longer available. Load the video again.")
+
+    resolved_segments, total_duration = _resolve_and_validate_segments(
+        request.segments,
+        request.start,
+        request.end,
+        source.duration,
+    )
+
+    if not _has_audio_stream(source.path):
+        return AiSubtitlesResponse(
+            hasAudio=False,
+            languageCode="none",
+            languageName="No audio track",
+            confidence=0.0,
+            engine="none",
+            cues=[],
+        )
+
+    SUBTITLES_TMP_DIR.mkdir(parents=True, exist_ok=True)
+    wav_path = SUBTITLES_TMP_DIR / f"audio_{uuid.uuid4().hex}.wav"
+    try:
+        try:
+            extract_clip_audio_wav(source.path, resolved_segments, wav_path, _ffmpeg_path("ffmpeg"), timeout=120)
+        except subprocess.CalledProcessError as err:
+            logger.error("FFmpeg audio extraction failed for subtitles: %s", err.stderr)
+            raise HTTPException(status_code=500, detail="Could not extract audio from this clip for subtitle generation.") from err
+        except subprocess.TimeoutExpired as err:
+            raise HTTPException(status_code=504, detail="Timed out while extracting audio for subtitles.") from err
+
+        if not wav_path.is_file() or wav_path.stat().st_size == 0:
+            return AiSubtitlesResponse(
+                hasAudio=False,
+                languageCode="none",
+                languageName="Empty audio",
+                confidence=0.0,
+                engine="none",
+                cues=[],
+            )
+
+        try:
+            result = transcribe_clip_audio(
+                wav_path,
+                total_duration,
+                genai_client_factory=lambda: genai.Client(api_key=_get_gemini_api_key()),
+            )
+        except Exception as err:
+            logger.exception("Subtitle transcription failed.")
+            raise HTTPException(status_code=502, detail=f"Subtitle generation failed: {err}") from err
+
+        return AiSubtitlesResponse(
+            hasAudio=True,
+            languageCode=str(result.get("languageCode", "unknown")),
+            languageName=str(result.get("languageName", "Unknown")),
+            confidence=float(result.get("confidence", 0.0)),
+            engine=str(result.get("engine", "whisper")),
+            cues=[SubtitleCueItem(**cue) for cue in result.get("cues", [])],
+        )
+    finally:
+        _delete_partial_file(wav_path)
+
+
+def _project_logo_dir() -> Path:
+    return ROOT.parent / "logo"
+
+
+def _folder_logo_id(filename: str) -> str:
+    if filename == "logo.png":
+        return "default-logo"
+    digest = hashlib.sha256(filename.encode("utf-8")).hexdigest()[:16]
+    return f"folder-{digest}"
+
+
+def _builtin_logo_files() -> dict[str, tuple[str, Path]]:
+    """Discover logos from the project's logo/ folder (with root logo.png fallback)."""
+    logos: dict[str, tuple[str, Path]] = {}
+    logo_folder = _project_logo_dir()
+
+    if logo_folder.is_dir():
+        resolved_folder = logo_folder.resolve()
+        candidates = sorted(
+            (
+                p for p in logo_folder.iterdir()
+                if p.is_file()
+                and not p.name.startswith(".")
+                and p.suffix.lower() in ALLOWED_LOGO_EXTENSIONS
+                and p.resolve().parent == resolved_folder
+            ),
+            key=lambda p: (0 if p.name == "logo.png" else 1, p.name.lower()),
+        )
+        for p in candidates:
+            logos[_folder_logo_id(p.name)] = (p.name, p)
+
+    if "default-logo" not in logos:
+        fallback_default = ROOT.parent / "logo.png"
+        if fallback_default.is_file():
+            logos["default-logo"] = ("logo.png", fallback_default)
+
+    return logos
+
+
+def _find_custom_logo_path(logo_id: str) -> tuple[str, Path] | None:
+    if not re.fullmatch(r"[a-f0-9]{32}", logo_id):
+        return None
+    LOGO_DIR.mkdir(parents=True, exist_ok=True)
+    resolved_dir = LOGO_DIR.resolve()
+    meta_path = LOGO_DIR / f"{logo_id}.json"
+    display_name = f"Logo {logo_id[:6]}"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and meta.get("name"):
+                display_name = str(meta["name"])
+        except Exception:
+            pass
+    for ext in sorted(ALLOWED_LOGO_EXTENSIONS):
+        candidate = LOGO_DIR / f"{logo_id}{ext}"
+        if candidate.is_file() and candidate.resolve().parent == resolved_dir:
+            return display_name, candidate
+    return None
+
+
+def _resolve_logo_path(logo_mode: str, logo_id: str | None) -> Path | None:
+    """Resolve the active watermark logo file for FFmpeg overlay."""
+    if logo_mode == "none" or logo_id == "none":
+        return None
+
+    folder_logos = _builtin_logo_files()
+    if logo_id is None or logo_id == "default-logo":
+        if "default-logo" in folder_logos:
+            return folder_logos["default-logo"][1]
+        if logo_mode == "custom" and logo_id == "default-logo":
+            raise HTTPException(status_code=404, detail="The default logo file was not found.")
+        return None
+
+    if logo_id in folder_logos:
+        return folder_logos[logo_id][1]
+
+    custom = _find_custom_logo_path(logo_id)
+    if custom is not None:
+        return custom[1]
+
+    raise HTTPException(status_code=404, detail="The selected logo could not be found. Choose another logo or upload it again.")
+
+
+def _prepare_logo_watermark(raw_path: Path, dest_png_path: Path, box_size: int = 150) -> Path:
+    """
+    Auto-resize any logo or photo from the logo/ folder into a crisp RGBA PNG watermark:
+    - Applies EXIF orientation.
+    - Transparent PNG/WebP/GIF logos keep their transparent silhouette scaled cleanly inside box_size.
+    - Opaque photos/screenshots (e.g. 4K JPGs) are center-cropped to square with smooth rounded corners.
+    """
+    from PIL import Image, ImageDraw, ImageOps
+
+    dest_png_path.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(raw_path) as opened:
+        img = ImageOps.exif_transpose(opened).convert("RGBA")
+
+        alpha = img.getchannel("A")
+        min_alpha, _max_alpha = alpha.getextrema()
+        has_transparency = min_alpha < 245
+
+        if has_transparency:
+            bbox = alpha.getbbox()
+            if bbox:
+                img = img.crop(bbox)
+            img = ImageOps.contain(img, (box_size, box_size), method=Image.Resampling.LANCZOS)
+        else:
+            img = ImageOps.fit(
+                img,
+                (box_size, box_size),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.4),
+            )
+            scale = 2
+            mask_size = (box_size * scale, box_size * scale)
+            mask = Image.new("L", mask_size, 0)
+            draw = ImageDraw.Draw(mask)
+            radius = max(12, (box_size * scale) // 5)
+            draw.rounded_rectangle([0, 0, mask_size[0] - 1, mask_size[1] - 1], radius=radius, fill=255)
+            mask = mask.resize((box_size, box_size), Image.Resampling.LANCZOS)
+            img.putalpha(mask)
+
+            border_overlay = Image.new("RGBA", (box_size, box_size), (0, 0, 0, 0))
+            bdraw = ImageDraw.Draw(border_overlay)
+            bdraw.rounded_rectangle(
+                [1, 1, box_size - 2, box_size - 2],
+                radius=max(4, box_size // 5),
+                outline=(255, 255, 255, 110),
+                width=1 if box_size <= 80 else 2,
+            )
+            img = Image.alpha_composite(img, border_overlay)
+
+        img.save(dest_png_path, format="PNG")
+    return dest_png_path
+
+
+@app.get("/api/logos")
+def list_logos() -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    folder_logos = _builtin_logo_files()
+    for logo_id, (name, _path) in folder_logos.items():
+        items.append({
+            "id": logo_id,
+            "name": name,
+            "url": f"/api/logos/{logo_id}/file?formatted=1",
+            "rawUrl": f"/api/logos/{logo_id}/file",
+            "isDefault": logo_id == "default-logo",
+            "isBuiltin": logo_id == "default-logo",
+        })
+
+    LOGO_DIR.mkdir(parents=True, exist_ok=True)
+    for meta_file in sorted(LOGO_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        logo_id = meta_file.stem
+        custom = _find_custom_logo_path(logo_id)
+        if custom is None:
+            continue
+        items.append({
+            "id": logo_id,
+            "name": custom[0],
+            "url": f"/api/logos/{logo_id}/file?formatted=1",
+            "rawUrl": f"/api/logos/{logo_id}/file",
+            "isDefault": False,
+            "isBuiltin": False,
+        })
+
+    default_id = "default-logo" if "default-logo" in folder_logos else (items[0]["id"] if items else "none")
+    return {"logos": items, "defaultLogoId": default_id, "folderPath": str(_project_logo_dir().resolve())}
+
+
+@app.post("/api/logos/upload")
+async def upload_logo(file: UploadFile = File(...)) -> dict[str, Any]:
+    from PIL import Image, UnidentifiedImageError
+
+    filename = Path(file.filename or "logo.png").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in ALLOWED_LOGO_EXTENSIONS:
+        await file.close()
+        raise HTTPException(
+            status_code=415,
+            detail="Choose a supported logo image (PNG, JPG, JPEG, WebP, GIF, BMP, or TIFF).",
+        )
+
+    logo_folder = _project_logo_dir()
+    logo_folder.mkdir(parents=True, exist_ok=True)
+    stem = _sanitize_filename(Path(filename).stem, max_length=60) or "custom-logo"
+    candidate_name = f"{stem}{suffix}"
+    counter = 2
+    while (logo_folder / candidate_name).exists():
+        candidate_name = f"{stem} ({counter}){suffix}"
+        counter += 1
+
+    target_path = logo_folder / candidate_name
+    total = 0
+    try:
+        with target_path.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_LOGO_BYTES:
+                    raise HTTPException(status_code=413, detail="Logo image must be 25 MB or smaller.")
+                out.write(chunk)
+    except HTTPException:
+        _delete_partial_file(target_path)
+        raise
+    except OSError as error:
+        _delete_partial_file(target_path)
+        logger.exception("Could not save uploaded logo.")
+        raise HTTPException(status_code=500, detail="Could not save the logo image.") from error
+    finally:
+        await file.close()
+
+    if total == 0:
+        _delete_partial_file(target_path)
+        raise HTTPException(status_code=400, detail="The selected logo file is empty.")
+
+    try:
+        with Image.open(target_path) as img:
+            img.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as error:
+        _delete_partial_file(target_path)
+        raise HTTPException(status_code=422, detail="The selected file is not a valid image.") from error
+
+    logo_id = _folder_logo_id(candidate_name)
+    return {
+        "id": logo_id,
+        "name": candidate_name,
+        "url": f"/api/logos/{logo_id}/file?formatted=1",
+        "rawUrl": f"/api/logos/{logo_id}/file",
+        "isDefault": logo_id == "default-logo",
+        "isBuiltin": logo_id == "default-logo",
+    }
+
+
+@app.get("/api/logos/{logo_id}/file")
+def get_logo_file(logo_id: str, formatted: bool = Query(default=False)) -> FileResponse:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", logo_id):
+        raise HTTPException(status_code=404, detail="Logo not found.")
+    folder_logos = _builtin_logo_files()
+    if logo_id in folder_logos:
+        name, path = folder_logos[logo_id]
+    else:
+        custom = _find_custom_logo_path(logo_id)
+        if custom is None:
+            raise HTTPException(status_code=404, detail="Logo not found.")
+        name, path = custom
+
+    if formatted:
+        try:
+            cache_dir = LOGO_DIR / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            mtime_ns = path.stat().st_mtime_ns
+            cached_png = cache_dir / f"{logo_id}_{mtime_ns}.png"
+            if not cached_png.is_file():
+                _prepare_logo_watermark(path, cached_png, box_size=160)
+            return FileResponse(cached_png, filename=f"{Path(name).stem}_watermark.png", media_type="image/png")
+        except Exception as err:
+            logger.warning("Could not format logo preview for %s (%s); serving raw file.", logo_id, err)
+
+    media_type = mimetypes.guess_type(path.name)[0] or "image/png"
+    return FileResponse(path, filename=name, media_type=media_type)
+
+
+@app.delete("/api/logos/{logo_id}")
+def delete_logo(logo_id: str) -> dict[str, bool]:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", logo_id):
+        raise HTTPException(status_code=404, detail="Logo not found.")
+    if logo_id == "default-logo":
+        raise HTTPException(status_code=400, detail="The default logo cannot be deleted.")
+
+    folder_logos = _builtin_logo_files()
+    if logo_id in folder_logos:
+        _name, path = folder_logos[logo_id]
+        _delete_partial_file(path)
+        return {"deleted": True}
+
+    custom = _find_custom_logo_path(logo_id)
+    if custom is None:
+        raise HTTPException(status_code=404, detail="Logo not found.")
+    _delete_partial_file(custom[1])
+    _delete_partial_file(LOGO_DIR / f"{logo_id}.json")
+    return {"deleted": True}
+
+
+def _target_render_dimensions(
+    source_width: int,
+    source_height: int,
+    is_landscape: bool,
+    is_instagram_reel: bool,
+) -> tuple[int, int]:
+    """
+    Preserve high-resolution 4K/1440p quality matching the source video's resolution tier
+    for the requested 16:9 or 9:16 aspect ratio.
+    Instagram Reels Graph API enforces <=1080p dimensions, while YouTube & local exports
+    preserve native 4K (3840x2160 or 2160x3840).
+    """
+    if is_instagram_reel:
+        return (1920, 1080) if is_landscape else (1080, 1920)
+
+    max_dim = max(source_width, source_height)
+    min_dim = min(source_width, source_height)
+    if max_dim >= 3840 or min_dim >= 2160:
+        return (3840, 2160) if is_landscape else (2160, 3840)
+    if max_dim >= 2560 or min_dim >= 1440:
+        return (2560, 1440) if is_landscape else (1440, 2560)
+    return (1920, 1080) if is_landscape else (1080, 1920)
+
+
 @app.post("/api/shorts/render")
 def render_short(request: RenderRequest) -> dict[str, str]:
     source = _sources.get(request.sourceId)
     if not source or not source.path.is_file():
         raise HTTPException(status_code=404, detail="This source is no longer available. Load the video again.")
-    if request.end > source.duration:
-        raise HTTPException(status_code=422, detail="The end time is past the end of the source video.")
-    clip_duration = request.end - request.start
+
+    resolved_segments, total_duration = _resolve_and_validate_segments(
+        request.segments,
+        request.start,
+        request.end,
+        source.duration,
+    )
+
     is_instagram_reel = request.outputType == "instagram_reel"
-    max_duration = MAX_INSTAGRAM_REEL_SECONDS if is_instagram_reel else MAX_SHORT_SECONDS
-    min_duration = MIN_INSTAGRAM_REEL_SECONDS if is_instagram_reel else 0
-    if clip_duration < min_duration or clip_duration <= 0 or clip_duration > max_duration:
-        detail = (
-            "Choose a Reel range from 3 seconds to 15 minutes."
-            if is_instagram_reel
-            else "Choose a valid clip range of up to 3 minutes."
-        )
+    is_landscape = request.aspectRatio == "16:9"
+    if is_instagram_reel:
+        max_duration = MAX_INSTAGRAM_REEL_SECONDS
+        min_duration = MIN_INSTAGRAM_REEL_SECONDS
+    elif is_landscape:
+        max_duration = MAX_VIDEO_SECONDS
+        min_duration = 0
+    else:
+        max_duration = MAX_SHORT_SECONDS
+        min_duration = 0
+
+    if total_duration < min_duration or total_duration <= 0 or total_duration > max_duration:
+        if is_instagram_reel:
+            detail = "Choose a Reel range from 3 seconds to 15 minutes."
+        elif is_landscape:
+            detail = "Choose a valid video range up to 12 hours."
+        else:
+            detail = "Choose a valid clip range of up to 3 minutes."
         raise HTTPException(status_code=422, detail=detail)
 
     _set_progress(request.progressId, 0, "Rendering")
     rendered_id = uuid.uuid4().hex
     output_dir = INSTAGRAM_REEL_DIR if is_instagram_reel else OUTPUT_DIR
     output_path = output_dir / f"{rendered_id}{'.mp4' if is_instagram_reel else '.webm'}"
-    scale_filter = (
-        "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
-        "crop=1080:1920,setsar=1"
-        if request.resizeMode == "crop"
-        else "scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
-        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+    target_width, target_height = _target_render_dimensions(
+        source.width,
+        source.height,
+        is_landscape,
+        is_instagram_reel,
     )
-    command = [
-        _ffmpeg_path("ffmpeg"),
-        "-hide_banner", "-loglevel", "error", "-y",
-        "-ss", str(request.start),
-        "-i", str(source.path),
-    ]
-    logo_path = ROOT.parent / "logo.png"
-    if logo_path.is_file():
-        command.extend([
-            "-i", str(logo_path),
-            "-filter_complex",
-            f"[0:v]{scale_filter}[bg];"
-            "[1:v]format=rgba,scale=150:-1[logo];"
-            "[bg][logo]overlay=40:40:format=auto[outv]",
-            "-map", "[outv]",
-        ])
+    res_scale = max(1.0, min(target_width, target_height) / 1080.0)
+    # 16:9 landscape uses 48px at 1080p (96px at 4K); 9:16 uses 120px at 1080p (240px at 4K).
+    logo_box_size = round((48 if is_landscape else 120) * res_scale)
+    logo_margin = round(40 * res_scale)
+    scale_filter = (
+        f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={target_width}:{target_height},setsar=1"
+        if request.resizeMode == "crop"
+        else f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+        f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+    )
+    raw_logo_path = _resolve_logo_path(request.logoMode, request.logoId)
+    has_logo = raw_logo_path is not None and raw_logo_path.is_file()
+    prepared_logo_path: Path | None = None
+    logo_path = raw_logo_path
+    if has_logo and raw_logo_path is not None:
+        candidate_tmp_logo = SUBTITLES_TMP_DIR / f"logo_{rendered_id}.png"
+        try:
+            logo_path = _prepare_logo_watermark(raw_logo_path, candidate_tmp_logo, box_size=logo_box_size)
+            prepared_logo_path = logo_path
+        except Exception as logo_err:
+            if request.logoMode == "custom":
+                _delete_partial_file(candidate_tmp_logo)
+                raise HTTPException(
+                    status_code=422,
+                    detail="The selected logo image could not be processed. Choose another image or re-upload it.",
+                ) from logo_err
+            logger.warning("Could not pre-process default logo (%s); passing raw file.", logo_err)
+            logo_path = raw_logo_path
+
+    sub_work_dir: Path | None = None
+    sub_overlay: tuple[Path, int] | None = None
+    if request.subtitlesEnabled and request.subtitleCues:
+        sub_work_dir = SUBTITLES_TMP_DIR / rendered_id
+        try:
+            sub_overlay = build_subtitle_ffconcat_overlay(
+                request.subtitleCues,
+                total_duration,
+                target_width,
+                target_height,
+                sub_work_dir,
+            )
+        except Exception as err:
+            shutil.rmtree(sub_work_dir, ignore_errors=True)
+            sub_work_dir = None
+            logger.exception("Could not render subtitle overlay images for %s.", rendered_id)
+            raise HTTPException(status_code=500, detail=f"Could not render subtitle frames: {err}") from err
+
+    if len(resolved_segments) == 1:
+        seg = resolved_segments[0]
+        clip_duration = seg.end - seg.start
+        command = [
+            _ffmpeg_path("ffmpeg"),
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", str(seg.start),
+            "-i", str(source.path),
+        ]
+        next_idx = 1
+        filter_parts: list[str] = []
+        if has_logo or sub_overlay:
+            current_v = "bg"
+            filter_parts.append(f"[0:v]{scale_filter}[{current_v}]")
+            if has_logo:
+                command.extend(["-i", str(logo_path)])
+                logo_idx = next_idx
+                next_idx += 1
+                filter_parts.append(f"[{logo_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
+                filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[withlogo]")
+                current_v = "withlogo"
+            if sub_overlay:
+                ffconcat_path, overlay_y = sub_overlay
+                command.extend(["-f", "concat", "-safe", "0", "-i", str(ffconcat_path)])
+                sub_idx = next_idx
+                next_idx += 1
+                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass[outv]")
+                current_v = "outv"
+            else:
+                filter_parts[-1] = filter_parts[-1].replace("[withlogo]", "[outv]")
+                current_v = "outv"
+            command.extend(["-filter_complex", ";".join(filter_parts), "-map", f"[{current_v}]"])
+        else:
+            command.extend(["-vf", scale_filter, "-map", "0:v:0"])
+        if is_instagram_reel:
+            command.extend([
+                "-map", "0:a:0?",
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", "17",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                *source.color_options,
+                "-g", "60", "-sc_threshold", "0", "-flags", "+cgop",
+                "-maxrate", "40M", "-bufsize", "80M", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart",
+            ])
+        else:
+            vp9_opts = [
+                "-map", "0:a:0?",
+                "-c:v", "libvpx-vp9",
+                "-crf", "15",
+                "-b:v", "0",
+                "-deadline", "good",
+                "-cpu-used", "2",
+                "-row-mt", "1",
+            ]
+            if max(target_width, target_height) >= 2560:
+                vp9_opts.extend(["-tile-columns", "2"])
+            command.extend([
+                *vp9_opts,
+                "-pix_fmt", "yuv420p",
+                "-c:a", "libopus",
+                "-b:a", "192k",
+                *source.color_options,
+            ])
+        command.extend(["-t", str(clip_duration)])
+        command.append(str(output_path))
     else:
-        command.extend(["-vf", scale_filter, "-map", "0:v:0"])
-    if is_instagram_reel:
-        command.extend([
-            "-map", "0:a:0?",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "21",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            *source.color_options,
-            "-r", "30", "-g", "60", "-sc_threshold", "0", "-flags", "+cgop",
-            "-maxrate", "24M", "-bufsize", "48M", "-ar", "48000", "-ac", "2",
-            "-movflags", "+faststart",
-        ])
-    else:
-        command.extend([
-            "-map", "0:a:0?",
-            "-c:v", "libvpx-vp9",
-            "-crf", "15",
-            "-b:v", "0",
-            "-deadline", "good",
-            "-cpu-used", "2",
-            "-row-mt", "1",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "libopus",
-            "-b:a", "192k",
-            *source.color_options,
-        ])
-    command.extend(["-t", str(clip_duration)])
-    command.append(str(output_path))
+        has_audio = _has_audio_stream(source.path)
+        filter_parts = []
+        video_concat_inputs = []
+        audio_concat_inputs = []
+        command = [
+            _ffmpeg_path("ffmpeg"),
+            "-hide_banner", "-loglevel", "error", "-y",
+        ]
+        for idx, seg in enumerate(resolved_segments):
+            seg_duration = seg.end - seg.start
+            command.extend(["-ss", f"{seg.start:.3f}", "-t", f"{seg_duration:.3f}", "-i", str(source.path)])
+            v_tag = f"v{idx}"
+            filter_parts.append(f"[{idx}:v]setpts=PTS-STARTPTS[{v_tag}]")
+            video_concat_inputs.append(f"[{v_tag}]")
+            if has_audio:
+                a_tag = f"a{idx}"
+                filter_parts.append(f"[{idx}:a]asetpts=PTS-STARTPTS[{a_tag}]")
+                audio_concat_inputs.append(f"[{a_tag}]")
+
+        num_segs = len(resolved_segments)
+        next_idx = num_segs
+        if has_audio:
+            concat_inputs = "".join(f"{v}{a}" for v, a in zip(video_concat_inputs, audio_concat_inputs))
+            filter_parts.append(f"{concat_inputs}concat=n={num_segs}:v=1:a=1[vjoined][ajoined]")
+        else:
+            concat_inputs = "".join(video_concat_inputs)
+            filter_parts.append(f"{concat_inputs}concat=n={num_segs}:v=1:a=0[vjoined]")
+
+        if has_logo or sub_overlay:
+            current_v = "bg"
+            filter_parts.append(f"[vjoined]{scale_filter}[{current_v}]")
+            if has_logo:
+                command.extend(["-i", str(logo_path)])
+                logo_input_idx = next_idx
+                next_idx += 1
+                filter_parts.append(f"[{logo_input_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
+                target_tag = "withlogo" if sub_overlay else "outv"
+                filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[{target_tag}]")
+                current_v = target_tag
+            if sub_overlay:
+                ffconcat_path, overlay_y = sub_overlay
+                command.extend(["-f", "concat", "-safe", "0", "-i", str(ffconcat_path)])
+                sub_idx = next_idx
+                next_idx += 1
+                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass[outv]")
+                current_v = "outv"
+        else:
+            filter_parts.append(f"[vjoined]{scale_filter}[outv]")
+
+        command.extend(["-filter_complex", ";".join(filter_parts)])
+        command.extend(["-map", "[outv]"])
+        if has_audio:
+            command.extend(["-map", "[ajoined]"])
+
+        if is_instagram_reel:
+            command.extend([
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", "17",
+                "-pix_fmt", "yuv420p",
+                *source.color_options,
+                "-g", "60", "-sc_threshold", "0", "-flags", "+cgop",
+                "-maxrate", "40M", "-bufsize", "80M",
+                "-movflags", "+faststart",
+            ])
+            if has_audio:
+                command.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
+        else:
+            vp9_opts = [
+                "-c:v", "libvpx-vp9",
+                "-crf", "15",
+                "-b:v", "0",
+                "-deadline", "good",
+                "-cpu-used", "2",
+                "-row-mt", "1",
+            ]
+            if max(target_width, target_height) >= 2560:
+                vp9_opts.extend(["-tile-columns", "2"])
+            command.extend([
+                *vp9_opts,
+                "-pix_fmt", "yuv420p",
+                *source.color_options,
+            ])
+            if has_audio:
+                command.extend(["-c:a", "libopus", "-b:a", "192k"])
+
+        command.extend(["-t", str(total_duration)])
+        command.append(str(output_path))
     try:
         _run_ffmpeg(
             command,
-            clip_duration,
+            total_duration,
             request.progressId,
             100 if is_instagram_reel else 50,
         )
@@ -1060,6 +1943,11 @@ def render_short(request: RenderRequest) -> dict[str, str]:
         _set_progress(request.progressId, 100, "Rendering failed", "failed")
         logger.exception("Could not start FFmpeg for Short %s.", rendered_id)
         raise HTTPException(status_code=503, detail="Could not start the video renderer. Check that FFmpeg is installed and try again.") from error
+    finally:
+        if sub_work_dir is not None:
+            shutil.rmtree(sub_work_dir, ignore_errors=True)
+        if prepared_logo_path is not None:
+            _delete_partial_file(prepared_logo_path)
 
     if is_instagram_reel:
         try:
@@ -1116,6 +2004,282 @@ def download_instagram_reel(rendered_id: str) -> FileResponse:
         media_type="video/mp4",
         filename=f"instagram_reel_{rendered_id}.mp4",
     )
+
+
+def _sanitize_filename(name: str, max_length: int = 120) -> str:
+    clean = re.sub(r'[\\/*?:"<>|\r\n\t]', " ", name).strip()
+    clean = re.sub(r"\s+", " ", clean).strip()
+    clean = clean.strip(".- ")
+    return clean[:max_length].strip()
+
+
+def _format_seconds(seconds: float) -> str:
+    m = int(seconds // 60)
+    s = int(seconds % 60)
+    return f"{m:02d}:{s:02d}"
+
+
+def _generate_short_txt(clip: LocalExportShortItem) -> str:
+    timing_str = ""
+    if clip.segments:
+        cuts = [f"{_format_seconds(s.start)} - {_format_seconds(s.end)}" for s in clip.segments]
+        tot = sum(s.end - s.start for s in clip.segments)
+        timing_str = f"{', '.join(cuts)} (Total: {tot:.1f}s)"
+    elif clip.start is not None and clip.end is not None:
+        timing_str = f"{_format_seconds(clip.start)} - {_format_seconds(clip.end)} ({clip.end - clip.start:.1f}s)"
+
+    publish_date_str = clip.publishAt.strip() if clip.publishAt else "Not scheduled (Immediate)"
+
+    aspect_label = "16:9 (Landscape — Video)" if clip.aspectRatio == "16:9" else "9:16 (Vertical — Short)"
+    header_title = "YOUTUBE VIDEO (16:9) METADATA" if clip.aspectRatio == "16:9" else "YOUTUBE SHORT (9:16) METADATA"
+
+    lines = [
+        "================================================================================",
+        header_title,
+        "================================================================================",
+        "",
+        "ASPECT RATIO:",
+        aspect_label,
+        "",
+        "TITLE:",
+        clip.title.strip(),
+        "",
+        "--------------------------------------------------------------------------------",
+        "DESCRIPTION:",
+        clip.description.strip(),
+        "",
+        "--------------------------------------------------------------------------------",
+        "TAGS:",
+        clip.tags.strip(),
+        "",
+        "--------------------------------------------------------------------------------",
+        "PUBLISHED / SCHEDULED DATE:",
+        publish_date_str,
+    ]
+    if timing_str:
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "TIMING / CUTS:",
+            timing_str,
+        ])
+    if clip.subtitlesEnabled:
+        lang = clip.subtitleLanguage.strip() or "Auto-detected"
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "SUBTITLES:",
+            f"Burned into video ({lang})",
+        ])
+    if clip.logoName.strip():
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "TOP-LEFT LOGO:",
+            clip.logoName.strip(),
+        ])
+    lines.extend([
+        "================================================================================",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _generate_reel_txt(reel: LocalExportReelItem) -> str:
+    timing_str = ""
+    if reel.segments:
+        cuts = [f"{_format_seconds(s.start)} - {_format_seconds(s.end)}" for s in reel.segments]
+        tot = sum(s.end - s.start for s in reel.segments)
+        timing_str = f"{', '.join(cuts)} (Total: {tot:.1f}s)"
+    elif reel.start is not None and reel.end is not None:
+        timing_str = f"{_format_seconds(reel.start)} - {_format_seconds(reel.end)} ({reel.end - reel.start:.1f}s)"
+
+    aspect_label = "16:9 (Landscape — Video)" if reel.aspectRatio == "16:9" else "9:16 (Vertical — Reel)"
+    header_title = "INSTAGRAM VIDEO (16:9) METADATA" if reel.aspectRatio == "16:9" else "INSTAGRAM REEL (9:16) METADATA"
+
+    lines = [
+        "================================================================================",
+        header_title,
+        "================================================================================",
+        "",
+        "ASPECT RATIO:",
+        aspect_label,
+        "",
+        "CAPTION:",
+        reel.caption.strip(),
+        "",
+        "--------------------------------------------------------------------------------",
+        "SHARE TO FEED:",
+        "Yes — share to feed" if reel.shareToFeed else "No — Reels tab only",
+    ]
+    if timing_str:
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "TIMING / CUTS:",
+            timing_str,
+        ])
+    if reel.subtitlesEnabled:
+        lang = reel.subtitleLanguage.strip() or "Auto-detected"
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "SUBTITLES:",
+            f"Burned into video ({lang})",
+        ])
+    if reel.logoName.strip():
+        lines.extend([
+            "",
+            "--------------------------------------------------------------------------------",
+            "TOP-LEFT LOGO:",
+            reel.logoName.strip(),
+        ])
+    lines.extend([
+        "================================================================================",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+@app.post("/api/export/save-local")
+def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
+    saved_shorts = []
+    saved_reels = []
+    used_short_names: set[str] = set()
+    used_reel_names: set[str] = set()
+
+    for clip in request.shorts:
+        clean_title = _sanitize_filename(clip.title)
+        if not clean_title:
+            clean_title = f"Short_{clip.id:02d}"
+
+        base_name = clean_title
+        counter = 2
+        while base_name.lower() in used_short_names:
+            base_name = f"{clean_title} ({counter})"
+            counter += 1
+        used_short_names.add(base_name.lower())
+
+        video_filename = f"{base_name}.webm"
+        txt_filename = f"{base_name}.txt"
+        target_video_path = OUTPUT_DIR / video_filename
+        target_txt_path = OUTPUT_DIR / txt_filename
+
+        source_video_path = None
+        if clip.renderedId:
+            source_video_path = _rendered.get(clip.renderedId)
+            if not source_video_path or not source_video_path.is_file():
+                candidate = OUTPUT_DIR / f"{clip.renderedId}.webm"
+                if candidate.is_file():
+                    source_video_path = candidate
+
+        file_size = None
+        if source_video_path and source_video_path.is_file():
+            if source_video_path.resolve() != target_video_path.resolve():
+                shutil.copy2(source_video_path, target_video_path)
+            file_size = target_video_path.stat().st_size
+
+        txt_content = _generate_short_txt(clip)
+        target_txt_path.write_text(txt_content, encoding="utf-8")
+
+        if clip.subtitlesEnabled and clip.subtitleCues:
+            srt_content = format_cues_as_srt(clip.subtitleCues)
+            if srt_content:
+                (OUTPUT_DIR / f"{base_name}.srt").write_text(srt_content, encoding="utf-8")
+
+        saved_shorts.append({
+            "kind": "short",
+            "id": clip.id,
+            "title": clip.title or f"Short {clip.id}",
+            "videoFileName": video_filename,
+            "txtFileName": txt_filename,
+            "videoPath": str(target_video_path.resolve()),
+            "txtPath": str(target_txt_path.resolve()),
+            "folder": str(OUTPUT_DIR.resolve()),
+            "fileSize": file_size,
+        })
+
+    for reel in request.reels:
+        first_line = reel.caption.splitlines()[0] if reel.caption.strip() else ""
+        clean_caption = _sanitize_filename(first_line)
+        if not clean_caption:
+            clean_caption = f"Reel_{reel.id:02d}"
+
+        base_name = clean_caption
+        counter = 2
+        while base_name.lower() in used_reel_names:
+            base_name = f"{clean_caption} ({counter})"
+            counter += 1
+        used_reel_names.add(base_name.lower())
+
+        video_filename = f"{base_name}.mp4"
+        txt_filename = f"{base_name}.txt"
+
+        source_video_path = None
+        if reel.renderedId:
+            source_video_path = _rendered.get(reel.renderedId)
+            if not source_video_path or not source_video_path.is_file():
+                candidate = INSTAGRAM_REEL_DIR / f"{reel.renderedId}.mp4"
+                if candidate.is_file():
+                    source_video_path = candidate
+
+        target_dirs = [REEL_DIR, INSTAGRAM_REEL_DIR]
+        file_size = None
+        for r_dir in target_dirs:
+            r_dir.mkdir(parents=True, exist_ok=True)
+            r_vid = r_dir / video_filename
+            r_txt = r_dir / txt_filename
+
+            if source_video_path and source_video_path.is_file():
+                if source_video_path.resolve() != r_vid.resolve():
+                    shutil.copy2(source_video_path, r_vid)
+                file_size = r_vid.stat().st_size
+
+            txt_content = _generate_reel_txt(reel)
+            r_txt.write_text(txt_content, encoding="utf-8")
+            if reel.subtitlesEnabled and reel.subtitleCues:
+                srt_content = format_cues_as_srt(reel.subtitleCues)
+                if srt_content:
+                    (r_dir / f"{base_name}.srt").write_text(srt_content, encoding="utf-8")
+
+        saved_reels.append({
+            "kind": "reel",
+            "id": reel.id,
+            "title": first_line or f"Reel {reel.id}",
+            "videoFileName": video_filename,
+            "txtFileName": txt_filename,
+            "videoPath": str((REEL_DIR / video_filename).resolve()),
+            "txtPath": str((REEL_DIR / txt_filename).resolve()),
+            "folder": str(REEL_DIR.resolve()),
+            "fileSize": file_size,
+        })
+
+    return {
+        "success": True,
+        "savedShorts": saved_shorts,
+        "savedReels": saved_reels,
+        "shortsFolder": str(OUTPUT_DIR.resolve()),
+        "reelsFolder": str(REEL_DIR.resolve()),
+        "message": f"Successfully stored {len(saved_shorts)} Short(s) and {len(saved_reels)} Reel(s) with matching metadata text files locally.",
+    }
+
+
+@app.post("/api/export/open-folder")
+def export_open_folder(request: OpenFolderRequest) -> dict[str, bool]:
+    target_dir = OUTPUT_DIR if request.folderType == "shorts" else REEL_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(target_dir)])
+        elif sys.platform == "win32":
+            os.startfile(str(target_dir))
+        else:
+            subprocess.Popen(["xdg-open", str(target_dir)])
+        return {"opened": True}
+    except Exception as e:
+        logger.warning("Could not open folder %s: %s", target_dir, e)
+        return {"opened": False}
+
 
 
 def _read_instagram_credentials() -> tuple[str, str] | None:
@@ -2057,7 +3221,12 @@ def upload_short(request: YoutubeUploadRequest) -> dict[str, str]:
         title=request.title,
         publish_at_iso=request.publishAt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if request.publishAt else None,
     )
-    return {"videoId": video_id, "url": f"https://www.youtube.com/shorts/{video_id}"}
+    video_url = (
+        f"https://www.youtube.com/watch?v={video_id}"
+        if request.aspectRatio == "16:9"
+        else f"https://www.youtube.com/shorts/{video_id}"
+    )
+    return {"videoId": video_id, "url": video_url}
 
 
 FRONTEND_DIST = ROOT.parent / "frontend" / "dist" / "frontend" / "browser"

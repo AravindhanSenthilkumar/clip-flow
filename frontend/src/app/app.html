@@ -177,11 +177,14 @@
             <article class="clip-card" [class.is-generated]="clip.generated">
               <div class="clip-card-header">
                 <div class="clip-card-title-wrap">
-                  <span class="section-kicker">SHORT {{ clip.id.toString().padStart(2, '0') }}</span>
+                  <span class="section-kicker">{{ clip.aspectRatio === '16:9' ? 'VIDEO' : 'SHORT' }} {{ clip.id.toString().padStart(2, '0') }}</span>
+                  <span class="aspect-ratio-chip" [class.is-landscape]="clip.aspectRatio === '16:9'">{{ clip.aspectRatio }}</span>
+                  @if (clip.subtitlesEnabled) {
+                  <span class="subtitle-status-chip">CC{{ clip.subtitleLanguage ? ' · ' + clip.subtitleLanguage : '' }}</span>
+                  }
                   @if (clip.generated) {
                   <span class="clip-timing-badge ready-badge">
-                    ✓ {{ formatTime(clip.start) }} – {{ formatTime(clip.end) }} ({{ (clip.end - clip.start).toFixed(1)
-                    }}s)
+                    ✓ {{ formatSegmentsLabel(clip.segments) }}
                   </span>
                   <button class="edit-timing-btn" (click)="editClipTiming(clip)" title="Adjust timing range">
                     ✎ Adjust timing
@@ -191,13 +194,12 @@
                     @if (clip.aiLoading) {
                     <span class="btn-spinner-sm"></span> Generating…
                     } @else {
-                    ✦ Re-generate AI
+                    {{ clip.aiContentEnabled ? '✦ Re-generate AI' : '✦ Generate with AI' }}
                     }
                   </button>
                   } @else {
                   <span class="clip-timing-badge pending-badge">
-                    {{ formatTime(clip.start) }} – {{ formatTime(clip.end) }} ({{ (clip.end - clip.start).toFixed(1)
-                    }}s)
+                    {{ formatSegmentsLabel(clip.segments) }}
                   </span>
                   }
                 </div>
@@ -218,62 +220,212 @@
                     (timeupdate)="updateClipPreviewTime(clip, $event, clipVideo)"
                     [attr.aria-label]="'Preview source video for Short ' + clip.id">
                   </video>
+                  @if (selectedLogoUrl(clip); as logoUrl) {
+                  <img class="live-logo-overlay timing-logo-overlay"
+                    [class.is-landscape]="clip.aspectRatio === '16:9'" [src]="logoUrl" alt="" />
+                  }
                 </div>
 
-                <!-- Start and End Sliders -->
-                <div class="timing-sliders-block">
-                  <label class="slider-row" [for]="'short-slider-start-' + clip.id">
-                    <div class="slider-info">
-                      <span>start time</span>
-                      <strong>{{ formatTime(clip.start) }}</strong>
-                    </div>
-                    <input [id]="'short-slider-start-' + clip.id" type="range" min="0" [max]="source.duration"
-                      step="0.1" [value]="clip.start"
-                      (input)="updateClipBoundaryFromInput(clip, 'start', $event, clipVideo)"
-                      [attr.aria-valuetext]="formatTime(clip.start)" />
-                  </label>
-
-                  <label class="slider-row" [for]="'short-slider-end-' + clip.id">
-                    <div class="slider-info">
-                      <span>end time</span>
-                      <strong>{{ formatTime(clip.end) }}</strong>
-                    </div>
-                    <input [id]="'short-slider-end-' + clip.id" type="range" min="0" [max]="source.duration" step="0.1"
-                      [value]="clip.end" (input)="updateClipBoundaryFromInput(clip, 'end', $event, clipVideo)"
-                      [attr.aria-valuetext]="formatTime(clip.end)" />
-                  </label>
-                </div>
-
-                <!-- Synced Number Inputs and Generate Button Row -->
-                <div class="timing-action-row">
-                  <div class="timing-inputs-group">
-                    <label class="time-input-field" [for]="'short-start-num-' + clip.id">
-                      <span>start time</span>
-                      <span class="time-input-wrap">
-                        <input [id]="'short-start-num-' + clip.id" type="number" min="0" [max]="source.duration"
-                          step="0.1" [ngModel]="clip.start"
-                          (ngModelChange)="updateClipTimeFromInput(clip, 'start', $event, clipVideo)" />
-                        <span>sec</span>
+                <!-- Output Aspect Ratio Selector -->
+                <div class="aspect-ratio-selector-bar">
+                  <span class="aspect-selector-label">OUTPUT FORMAT</span>
+                  <div class="aspect-ratio-pills" role="radiogroup" [attr.aria-label]="'Output aspect ratio for clip ' + clip.id">
+                    <button type="button" class="aspect-pill" role="radio"
+                      [class.selected]="clip.aspectRatio === '9:16'"
+                      [attr.aria-checked]="clip.aspectRatio === '9:16'"
+                      (click)="setClipAspectRatio(clip, '9:16')">
+                      <span class="aspect-icon aspect-icon-portrait" aria-hidden="true"></span>
+                      <span class="aspect-pill-copy">
+                        <strong>9:16</strong>
+                        <small>Shorts (Vertical) · {{ targetResolutionLabel('9:16') }}</small>
                       </span>
-                    </label>
-
-                    <label class="time-input-field" [for]="'short-end-num-' + clip.id">
-                      <span>end time</span>
-                      <span class="time-input-wrap">
-                        <input [id]="'short-end-num-' + clip.id" type="number" min="0" [max]="source.duration"
-                          step="0.1" [ngModel]="clip.end"
-                          (ngModelChange)="updateClipTimeFromInput(clip, 'end', $event, clipVideo)" />
-                        <span>sec</span>
+                    </button>
+                    <button type="button" class="aspect-pill" role="radio"
+                      [class.selected]="clip.aspectRatio === '16:9'"
+                      [attr.aria-checked]="clip.aspectRatio === '16:9'"
+                      (click)="setClipAspectRatio(clip, '16:9')">
+                      <span class="aspect-icon aspect-icon-landscape" aria-hidden="true"></span>
+                      <span class="aspect-pill-copy">
+                        <strong>16:9</strong>
+                        <small>Video (Landscape) · {{ targetResolutionLabel('16:9') }}</small>
                       </span>
-                    </label>
+                    </button>
                   </div>
+                </div>
 
+                <!-- AI Content On/Off Selector (Default: ON) -->
+                <div class="subtitle-toggle-bar">
+                  <div class="subtitle-toggle-copy">
+                    <span class="aspect-selector-label">AI CONTENT</span>
+                    <small>{{ clip.aiContentEnabled ? 'Generates Title, Description & Tags with AI' : 'Leaves Title, Description & Tags empty for manual entry' }}</small>
+                  </div>
+                  <div class="subtitle-switch-pills" role="radiogroup" [attr.aria-label]="'AI content for clip ' + clip.id">
+                    <button type="button" class="sub-pill" role="radio"
+                      [class.selected]="!clip.aiContentEnabled"
+                      [attr.aria-checked]="!clip.aiContentEnabled"
+                      (click)="toggleClipAiContent(clip, false)">
+                      OFF
+                    </button>
+                    <button type="button" class="sub-pill sub-pill-on" role="radio"
+                      [class.selected]="clip.aiContentEnabled"
+                      [attr.aria-checked]="clip.aiContentEnabled"
+                      (click)="toggleClipAiContent(clip, true)">
+                      ON · AI
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Subtitles On/Off Selector (Default: OFF) -->
+                <div class="subtitle-toggle-bar">
+                  <div class="subtitle-toggle-copy">
+                    <span class="aspect-selector-label">AUTO SUBTITLES</span>
+                    <small>Detects audio language &amp; burns frame-synced captions</small>
+                  </div>
+                  <div class="subtitle-switch-pills" role="radiogroup" [attr.aria-label]="'Auto subtitles for clip ' + clip.id">
+                    <button type="button" class="sub-pill" role="radio"
+                      [class.selected]="!clip.subtitlesEnabled"
+                      [attr.aria-checked]="!clip.subtitlesEnabled"
+                      (click)="toggleClipSubtitles(clip, false)">
+                      OFF
+                    </button>
+                    <button type="button" class="sub-pill sub-pill-on" role="radio"
+                      [class.selected]="clip.subtitlesEnabled"
+                      [attr.aria-checked]="clip.subtitlesEnabled"
+                      (click)="toggleClipSubtitles(clip, true)">
+                      ON · Auto CC
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Top-Left Logo Selector & Upload -->
+                <div class="logo-selector-bar">
+                  <div class="logo-selector-header">
+                    <div class="subtitle-toggle-copy">
+                      <span class="aspect-selector-label">TOP-LEFT LOGO (logo/ FOLDER)</span>
+                      <small>{{ clip.logoId === 'none' ? 'No logo overlay' : 'Attached: ' + selectedLogoName(clip) + ' (auto-sized)' }}</small>
+                    </div>
+                    <div class="logo-header-actions">
+                      <button type="button" class="button button-quiet logo-refresh-btn" (click)="refreshLogos(true)"
+                        title="Rescan project logo/ folder for newly added photos">
+                        ↻ Refresh
+                      </button>
+                      <label class="button button-outline logo-upload-btn" [class.is-disabled]="logoUploading"
+                        [for]="'clip-logo-upload-' + clip.id">
+                        {{ logoUploading ? 'Uploading…' : '+ Upload Logo' }}
+                        <input [id]="'clip-logo-upload-' + clip.id" type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" [disabled]="logoUploading"
+                          (change)="onLogoFileSelected($event, clip)" />
+                      </label>
+                    </div>
+                  </div>
+                  <div class="logo-options-row" role="radiogroup" [attr.aria-label]="'Select logo for clip ' + clip.id">
+                    <button type="button" class="logo-option-pill" role="radio"
+                      [class.selected]="clip.logoId === 'none'"
+                      [attr.aria-checked]="clip.logoId === 'none'"
+                      (click)="setClipLogo(clip, 'none')">
+                      <span class="logo-none-icon" aria-hidden="true">∅</span>
+                      <span>No Logo</span>
+                    </button>
+                    @for (logo of availableLogos; track logo.id) {
+                    <div class="logo-option-wrap">
+                      <button type="button" class="logo-option-pill" role="radio"
+                        [class.selected]="clip.logoId === logo.id"
+                        [attr.aria-checked]="clip.logoId === logo.id"
+                        (click)="setClipLogo(clip, logo.id)" [title]="logo.name">
+                        <img class="logo-thumb" [src]="logo.url" [alt]="logo.name" />
+                        <span class="logo-option-name">{{ logo.name }}</span>
+                      </button>
+                      @if (!logo.isBuiltin) {
+                      <button type="button" class="logo-delete-btn" (click)="deleteCustomLogo(logo, $event)"
+                        [attr.aria-label]="'Delete custom logo ' + logo.name" title="Remove uploaded logo">✕</button>
+                      }
+                    </div>
+                    }
+                  </div>
+                </div>
+
+                <!-- Cuts / Segments Block -->
+                <div class="timing-cuts-container">
+                  @for (seg of clip.segments; track segIndex; let segIndex = $index) {
+                  <div class="cut-segment-card">
+                    <div class="cut-segment-header">
+                      <span class="cut-tag">
+                        <span class="cut-number">CUT {{ segIndex + 1 }}</span>
+                        <span class="cut-range">{{ formatTime(seg.start) }} – {{ formatTime(seg.end) }} ({{ (seg.end - seg.start).toFixed(1) }}s)</span>
+                      </span>
+                      @if (clip.segments.length > 1) {
+                      <button type="button" class="button button-quiet cut-remove-btn" (click)="removeSegmentFromClip(clip, segIndex)" [attr.aria-label]="'Remove cut ' + (segIndex + 1)">
+                        ✕ Remove
+                      </button>
+                      }
+                    </div>
+
+                    <!-- Sliders for this cut -->
+                    <div class="timing-sliders-block">
+                      <label class="slider-row" [for]="'short-slider-start-' + clip.id + '-' + segIndex">
+                        <div class="slider-info">
+                          <span>start time</span>
+                          <strong>{{ formatTime(seg.start) }}</strong>
+                        </div>
+                        <input [id]="'short-slider-start-' + clip.id + '-' + segIndex" type="range" min="0" [max]="source.duration"
+                          step="0.1" [value]="seg.start"
+                          (input)="updateClipSegmentBoundary(clip, segIndex, 'start', $event, clipVideo)"
+                          [attr.aria-valuetext]="formatTime(seg.start)" />
+                      </label>
+
+                      <label class="slider-row" [for]="'short-slider-end-' + clip.id + '-' + segIndex">
+                        <div class="slider-info">
+                          <span>end time</span>
+                          <strong>{{ formatTime(seg.end) }}</strong>
+                        </div>
+                        <input [id]="'short-slider-end-' + clip.id + '-' + segIndex" type="range" min="0" [max]="source.duration" step="0.1"
+                          [value]="seg.end" (input)="updateClipSegmentBoundary(clip, segIndex, 'end', $event, clipVideo)"
+                          [attr.aria-valuetext]="formatTime(seg.end)" />
+                      </label>
+                    </div>
+
+                    <!-- Number Inputs for this cut -->
+                    <div class="timing-inputs-group">
+                      <label class="time-input-field" [for]="'short-start-num-' + clip.id + '-' + segIndex">
+                        <span>start time</span>
+                        <span class="time-input-wrap">
+                          <input [id]="'short-start-num-' + clip.id + '-' + segIndex" type="number" min="0" [max]="source.duration"
+                            step="0.1" [ngModel]="seg.start"
+                            (ngModelChange)="updateClipSegmentFromInput(clip, segIndex, 'start', $event, clipVideo)" />
+                          <span>sec</span>
+                        </span>
+                      </label>
+
+                      <label class="time-input-field" [for]="'short-end-num-' + clip.id + '-' + segIndex">
+                        <span>end time</span>
+                        <span class="time-input-wrap">
+                          <input [id]="'short-end-num-' + clip.id + '-' + segIndex" type="number" min="0" [max]="source.duration"
+                            step="0.1" [ngModel]="seg.end"
+                            (ngModelChange)="updateClipSegmentFromInput(clip, segIndex, 'end', $event, clipVideo)" />
+                          <span>sec</span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                  }
+
+                  <div class="cuts-footer-row">
+                    <button type="button" class="button button-outline add-cut-btn" (click)="addSegmentToClip(clip)">
+                      + Add another cut to Short {{ clip.id }}
+                    </button>
+                    <span class="cuts-total-badge">
+                      Total: <strong>{{ clipDuration(clip).toFixed(1) }}s</strong> ({{ clip.segments.length }} {{ clip.segments.length === 1 ? 'cut' : 'cuts' }})
+                    </span>
+                  </div>
+                </div>
+
+                <div class="timing-action-row">
                   <button class="button button-primary generate-btn" [disabled]="clip.aiLoading"
                     (click)="generateClip(clip)">
                     @if (clip.aiLoading) {
-                    <span class="btn-spinner"></span> Generating with AI…
+                    <span class="btn-spinner"></span> {{ clip.aiContentEnabled ? 'Generating with AI…' : 'Generating Subtitles…' }}
                     } @else {
-                    Generate
+                    {{ clip.aiContentEnabled ? 'Generate' : (clip.subtitlesEnabled ? 'Generate Subtitles' : 'Continue') }}
                     }
                   </button>
                 </div>
@@ -284,26 +436,38 @@
               </div>
               } @else {
               <!-- STATE 2: GENERATED DETAILS MODE (WIREFRAME 1) -->
-              <div class="generated-card-body">
-                <!-- Left column: Vertical video preview -->
+              <div class="generated-card-body" [class.is-landscape]="clip.aspectRatio === '16:9'">
+                <!-- Left column: Video preview (9:16 vertical or 16:9 landscape) -->
                 <div class="generated-preview-column">
-                  <div class="vertical-preview-box">
+                  <div class="vertical-preview-box" [class.landscape-preview-box]="clip.aspectRatio === '16:9'">
                     <video #clipVideo [src]="source.previewUrl" controls playsinline preload="metadata"
                       (loadedmetadata)="initializeClipPreview(clip, clipVideo)"
                       (play)="onClipPreviewPlay(clip, clipVideo)"
                       (timeupdate)="updateClipPreviewTime(clip, $event, clipVideo)"
-                      [attr.aria-label]="'Preview Short ' + clip.id">
+                      [attr.aria-label]="'Preview clip ' + clip.id">
                     </video>
-                    <span class="preview-badge">{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+                    @if (selectedLogoUrl(clip); as logoUrl) {
+                    <img class="live-logo-overlay" [src]="logoUrl" alt="" />
+                    }
+                    @if (activeSubtitleTokens(clip); as tokens) {
+                    <div class="live-subtitle-overlay" [class.is-landscape]="clip.aspectRatio === '16:9'" aria-live="off">
+                      <span class="live-subtitle-pill">
+                        @for (tok of tokens; track $index) {
+                        <span class="live-sub-word" [class.is-active]="tok.active">{{ tok.word }}</span>
+                        }
+                      </span>
+                    </div>
+                    }
+                    <span class="preview-badge">{{ clip.aspectRatio }} · {{ formatSegmentsLabel(clip.segments) }}</span>
                   </div>
                 </div>
 
                 <!-- Right column: Metadata fields -->
                 <div class="generated-fields-column">
                   <div class="form-field">
-                    <label [for]="'title-' + clip.id">Title <span>required · {{ clip.title.length }}/100</span></label>
+                    <label [for]="'title-' + clip.id">Title <span>required for YouTube · {{ clip.title.length }}/100</span></label>
                     <input [id]="'title-' + clip.id" type="text" maxlength="100" [(ngModel)]="clip.title"
-                      placeholder="Give this Short a clear title" />
+                      [placeholder]="clip.aspectRatio === '16:9' ? 'Give this Video a clear title' : 'Give this Short a clear title'" />
                   </div>
 
                   <div class="form-field">
@@ -333,8 +497,54 @@
                     📅 Scheduled for: <strong>{{ formatSlotDisplay(clip.publishAt) }}</strong> · Private until publish
                   </p>
                   } @else {
-                  <p class="schedule-note">This Short will be uploaded with public visibility.</p>
+                  <p class="schedule-note">This {{ clip.aspectRatio === '16:9' ? 'Video' : 'Short' }} will be uploaded with public visibility.</p>
                   }
+
+                  <!-- Subtitles Review & Editor Panel -->
+                  <div class="subtitles-panel">
+                    <div class="subtitles-panel-header">
+                      <div class="subtitles-panel-title">
+                        <span class="section-kicker">SUBTITLES</span>
+                        @if (clip.subtitlesEnabled && clip.subtitleLanguage) {
+                        <span class="lang-badge">Detected: {{ clip.subtitleLanguage }}</span>
+                        }
+                      </div>
+                      <div class="subtitles-panel-actions">
+                        <button type="button" class="sub-toggle-chip" [class.is-on]="clip.subtitlesEnabled"
+                          (click)="toggleClipSubtitles(clip, !clip.subtitlesEnabled)">
+                          {{ clip.subtitlesEnabled ? 'CC: ON' : 'CC: OFF' }}
+                        </button>
+                        @if (clip.subtitlesEnabled) {
+                        <button type="button" class="ai-regen-btn" [disabled]="clip.subtitlesLoading"
+                          (click)="regenerateSubtitles(clip, 'Short ' + clip.id)">
+                          {{ clip.subtitlesLoading ? 'Detecting…' : '↻ Re-detect Audio' }}
+                        </button>
+                        }
+                      </div>
+                    </div>
+
+                    @if (clip.subtitleError) {
+                    <p class="field-error">{{ clip.subtitleError }}</p>
+                    }
+
+                    @if (clip.subtitlesEnabled && clip.subtitlesLoading) {
+                    <p class="subtitles-hint">Extracting audio, detecting language, and aligning subtitles…</p>
+                    } @else if (clip.subtitlesEnabled && clip.subtitleCues.length > 0) {
+                    <div class="subtitle-cues-list">
+                      @for (cue of clip.subtitleCues; track $index) {
+                      <div class="subtitle-cue-row">
+                        <span class="cue-time">{{ cue.start.toFixed(1) }}s–{{ cue.end.toFixed(1) }}s</span>
+                        <input type="text" [(ngModel)]="cue.text" (ngModelChange)="onClipSubtitleEdited(clip)"
+                          [attr.aria-label]="'Subtitle cue ' + ($index + 1)" />
+                        <button type="button" class="cue-delete-btn" (click)="removeClipSubtitleCue(clip, $index)"
+                          title="Remove caption line">✕</button>
+                      </div>
+                      }
+                    </div>
+                    } @else if (clip.subtitlesEnabled) {
+                    <p class="subtitles-hint">Click "Re-detect Audio" to transcribe and sync subtitles.</p>
+                    }
+                  </div>
                 </div>
               </div>
               }
@@ -392,11 +602,14 @@
             <article class="clip-card" [class.is-generated]="reel.generated">
               <div class="clip-card-header">
                 <div class="clip-card-title-wrap">
-                  <span class="section-kicker">REEL {{ reel.id.toString().padStart(2, '0') }}</span>
+                  <span class="section-kicker">{{ reel.aspectRatio === '16:9' ? 'VIDEO' : 'REEL' }} {{ reel.id.toString().padStart(2, '0') }}</span>
+                  <span class="aspect-ratio-chip" [class.is-landscape]="reel.aspectRatio === '16:9'">{{ reel.aspectRatio }}</span>
+                  @if (reel.subtitlesEnabled) {
+                  <span class="subtitle-status-chip">CC{{ reel.subtitleLanguage ? ' · ' + reel.subtitleLanguage : '' }}</span>
+                  }
                   @if (reel.generated) {
                   <span class="clip-timing-badge ready-badge">
-                    ✓ {{ formatTime(reel.start) }} – {{ formatTime(reel.end) }} ({{ (reel.end - reel.start).toFixed(1)
-                    }}s)
+                    ✓ {{ formatSegmentsLabel(reel.segments) }}
                   </span>
                   <button class="edit-timing-btn" (click)="editReelTiming(reel)" title="Adjust timing range">
                     ✎ Adjust timing
@@ -406,13 +619,12 @@
                     @if (reel.aiLoading) {
                     <span class="btn-spinner-sm"></span> Generating…
                     } @else {
-                    ✦ Re-generate AI
+                    {{ reel.aiContentEnabled ? '✦ Re-generate AI' : '✦ Generate with AI' }}
                     }
                   </button>
                   } @else {
                   <span class="clip-timing-badge pending-badge">
-                    {{ formatTime(reel.start) }} – {{ formatTime(reel.end) }} ({{ (reel.end - reel.start).toFixed(1)
-                    }}s)
+                    {{ formatSegmentsLabel(reel.segments) }}
                   </span>
                   }
                 </div>
@@ -432,61 +644,211 @@
                     (play)="onReelPreviewPlay(reel, reelVideo)" (timeupdate)="updateReelPreviewTime(reel, reelVideo)"
                     [attr.aria-label]="'Preview source video for Reel ' + reel.id">
                   </video>
+                  @if (selectedLogoUrl(reel); as logoUrl) {
+                  <img class="live-logo-overlay timing-logo-overlay"
+                    [class.is-landscape]="reel.aspectRatio === '16:9'" [src]="logoUrl" alt="" />
+                  }
                 </div>
 
-                <!-- Start and End Sliders -->
-                <div class="timing-sliders-block">
-                  <label class="slider-row" [for]="'reel-slider-start-' + reel.id">
-                    <div class="slider-info">
-                      <span>start time</span>
-                      <strong>{{ formatTime(reel.start) }}</strong>
-                    </div>
-                    <input [id]="'reel-slider-start-' + reel.id" type="range" min="0" [max]="source.duration" step="0.1"
-                      [value]="reel.start" (input)="updateReelBoundaryFromInput(reel, 'start', $event, reelVideo)"
-                      [attr.aria-valuetext]="formatTime(reel.start)" />
-                  </label>
-
-                  <label class="slider-row" [for]="'reel-slider-end-' + reel.id">
-                    <div class="slider-info">
-                      <span>end time</span>
-                      <strong>{{ formatTime(reel.end) }}</strong>
-                    </div>
-                    <input [id]="'reel-slider-end-' + reel.id" type="range" min="0" [max]="source.duration" step="0.1"
-                      [value]="reel.end" (input)="updateReelBoundaryFromInput(reel, 'end', $event, reelVideo)"
-                      [attr.aria-valuetext]="formatTime(reel.end)" />
-                  </label>
-                </div>
-
-                <!-- Synced Number Inputs and Generate Button Row -->
-                <div class="timing-action-row">
-                  <div class="timing-inputs-group">
-                    <label class="time-input-field" [for]="'reel-start-num-' + reel.id">
-                      <span>start time</span>
-                      <span class="time-input-wrap">
-                        <input [id]="'reel-start-num-' + reel.id" type="number" min="0" [max]="source.duration"
-                          step="0.1" [ngModel]="reel.start"
-                          (ngModelChange)="updateReelTimeFromInput(reel, 'start', $event, reelVideo)" />
-                        <span>sec</span>
+                <!-- Output Aspect Ratio Selector -->
+                <div class="aspect-ratio-selector-bar">
+                  <span class="aspect-selector-label">OUTPUT FORMAT</span>
+                  <div class="aspect-ratio-pills" role="radiogroup" [attr.aria-label]="'Output aspect ratio for Reel ' + reel.id">
+                    <button type="button" class="aspect-pill" role="radio"
+                      [class.selected]="reel.aspectRatio === '9:16'"
+                      [attr.aria-checked]="reel.aspectRatio === '9:16'"
+                      (click)="setReelAspectRatio(reel, '9:16')">
+                      <span class="aspect-icon aspect-icon-portrait" aria-hidden="true"></span>
+                      <span class="aspect-pill-copy">
+                        <strong>9:16</strong>
+                        <small>Reels (Vertical) · {{ targetResolutionLabel('9:16', true) }}</small>
                       </span>
-                    </label>
-
-                    <label class="time-input-field" [for]="'reel-end-num-' + reel.id">
-                      <span>end time</span>
-                      <span class="time-input-wrap">
-                        <input [id]="'reel-end-num-' + reel.id" type="number" min="0" [max]="source.duration" step="0.1"
-                          [ngModel]="reel.end"
-                          (ngModelChange)="updateReelTimeFromInput(reel, 'end', $event, reelVideo)" />
-                        <span>sec</span>
+                    </button>
+                    <button type="button" class="aspect-pill" role="radio"
+                      [class.selected]="reel.aspectRatio === '16:9'"
+                      [attr.aria-checked]="reel.aspectRatio === '16:9'"
+                      (click)="setReelAspectRatio(reel, '16:9')">
+                      <span class="aspect-icon aspect-icon-landscape" aria-hidden="true"></span>
+                      <span class="aspect-pill-copy">
+                        <strong>16:9</strong>
+                        <small>Video (Landscape) · {{ targetResolutionLabel('16:9', true) }}</small>
                       </span>
-                    </label>
+                    </button>
                   </div>
+                </div>
 
+                <!-- AI Content On/Off Selector (Default: ON) -->
+                <div class="subtitle-toggle-bar">
+                  <div class="subtitle-toggle-copy">
+                    <span class="aspect-selector-label">AI CONTENT</span>
+                    <small>{{ reel.aiContentEnabled ? 'Generates Caption & Hashtags with AI' : 'Leaves Caption empty for manual entry' }}</small>
+                  </div>
+                  <div class="subtitle-switch-pills" role="radiogroup" [attr.aria-label]="'AI content for Reel ' + reel.id">
+                    <button type="button" class="sub-pill" role="radio"
+                      [class.selected]="!reel.aiContentEnabled"
+                      [attr.aria-checked]="!reel.aiContentEnabled"
+                      (click)="toggleReelAiContent(reel, false)">
+                      OFF
+                    </button>
+                    <button type="button" class="sub-pill sub-pill-on" role="radio"
+                      [class.selected]="reel.aiContentEnabled"
+                      [attr.aria-checked]="reel.aiContentEnabled"
+                      (click)="toggleReelAiContent(reel, true)">
+                      ON · AI
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Subtitles On/Off Selector (Default: OFF) -->
+                <div class="subtitle-toggle-bar">
+                  <div class="subtitle-toggle-copy">
+                    <span class="aspect-selector-label">AUTO SUBTITLES</span>
+                    <small>Detects audio language &amp; burns frame-synced captions</small>
+                  </div>
+                  <div class="subtitle-switch-pills" role="radiogroup" [attr.aria-label]="'Auto subtitles for Reel ' + reel.id">
+                    <button type="button" class="sub-pill" role="radio"
+                      [class.selected]="!reel.subtitlesEnabled"
+                      [attr.aria-checked]="!reel.subtitlesEnabled"
+                      (click)="toggleReelSubtitles(reel, false)">
+                      OFF
+                    </button>
+                    <button type="button" class="sub-pill sub-pill-on" role="radio"
+                      [class.selected]="reel.subtitlesEnabled"
+                      [attr.aria-checked]="reel.subtitlesEnabled"
+                      (click)="toggleReelSubtitles(reel, true)">
+                      ON · Auto CC
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Top-Left Logo Selector & Upload -->
+                <div class="logo-selector-bar">
+                  <div class="logo-selector-header">
+                    <div class="subtitle-toggle-copy">
+                      <span class="aspect-selector-label">TOP-LEFT LOGO (logo/ FOLDER)</span>
+                      <small>{{ reel.logoId === 'none' ? 'No logo overlay' : 'Attached: ' + selectedLogoName(reel) + ' (auto-sized)' }}</small>
+                    </div>
+                    <div class="logo-header-actions">
+                      <button type="button" class="button button-quiet logo-refresh-btn" (click)="refreshLogos(true)"
+                        title="Rescan project logo/ folder for newly added photos">
+                        ↻ Refresh
+                      </button>
+                      <label class="button button-outline logo-upload-btn" [class.is-disabled]="logoUploading"
+                        [for]="'reel-logo-upload-' + reel.id">
+                        {{ logoUploading ? 'Uploading…' : '+ Upload Logo' }}
+                        <input [id]="'reel-logo-upload-' + reel.id" type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" [disabled]="logoUploading"
+                          (change)="onLogoFileSelected($event, reel)" />
+                      </label>
+                    </div>
+                  </div>
+                  <div class="logo-options-row" role="radiogroup" [attr.aria-label]="'Select logo for Reel ' + reel.id">
+                    <button type="button" class="logo-option-pill" role="radio"
+                      [class.selected]="reel.logoId === 'none'"
+                      [attr.aria-checked]="reel.logoId === 'none'"
+                      (click)="setReelLogo(reel, 'none')">
+                      <span class="logo-none-icon" aria-hidden="true">∅</span>
+                      <span>No Logo</span>
+                    </button>
+                    @for (logo of availableLogos; track logo.id) {
+                    <div class="logo-option-wrap">
+                      <button type="button" class="logo-option-pill" role="radio"
+                        [class.selected]="reel.logoId === logo.id"
+                        [attr.aria-checked]="reel.logoId === logo.id"
+                        (click)="setReelLogo(reel, logo.id)" [title]="logo.name">
+                        <img class="logo-thumb" [src]="logo.url" [alt]="logo.name" />
+                        <span class="logo-option-name">{{ logo.name }}</span>
+                      </button>
+                      @if (!logo.isBuiltin) {
+                      <button type="button" class="logo-delete-btn" (click)="deleteCustomLogo(logo, $event)"
+                        [attr.aria-label]="'Delete custom logo ' + logo.name" title="Remove uploaded logo">✕</button>
+                      }
+                    </div>
+                    }
+                  </div>
+                </div>
+
+                <!-- Cuts / Segments Block -->
+                <div class="timing-cuts-container">
+                  @for (seg of reel.segments; track segIndex; let segIndex = $index) {
+                  <div class="cut-segment-card">
+                    <div class="cut-segment-header">
+                      <span class="cut-tag">
+                        <span class="cut-number">CUT {{ segIndex + 1 }}</span>
+                        <span class="cut-range">{{ formatTime(seg.start) }} – {{ formatTime(seg.end) }} ({{ (seg.end - seg.start).toFixed(1) }}s)</span>
+                      </span>
+                      @if (reel.segments.length > 1) {
+                      <button type="button" class="button button-quiet cut-remove-btn" (click)="removeSegmentFromReel(reel, segIndex)" [attr.aria-label]="'Remove cut ' + (segIndex + 1)">
+                        ✕ Remove
+                      </button>
+                      }
+                    </div>
+
+                    <!-- Sliders for this cut -->
+                    <div class="timing-sliders-block">
+                      <label class="slider-row" [for]="'reel-slider-start-' + reel.id + '-' + segIndex">
+                        <div class="slider-info">
+                          <span>start time</span>
+                          <strong>{{ formatTime(seg.start) }}</strong>
+                        </div>
+                        <input [id]="'reel-slider-start-' + reel.id + '-' + segIndex" type="range" min="0" [max]="source.duration" step="0.1"
+                          [value]="seg.start" (input)="updateReelSegmentBoundary(reel, segIndex, 'start', $event, reelVideo)"
+                          [attr.aria-valuetext]="formatTime(seg.start)" />
+                      </label>
+
+                      <label class="slider-row" [for]="'reel-slider-end-' + reel.id + '-' + segIndex">
+                        <div class="slider-info">
+                          <span>end time</span>
+                          <strong>{{ formatTime(seg.end) }}</strong>
+                        </div>
+                        <input [id]="'reel-slider-end-' + reel.id + '-' + segIndex" type="range" min="0" [max]="source.duration" step="0.1"
+                          [value]="seg.end" (input)="updateReelSegmentBoundary(reel, segIndex, 'end', $event, reelVideo)"
+                          [attr.aria-valuetext]="formatTime(seg.end)" />
+                      </label>
+                    </div>
+
+                    <!-- Number Inputs for this cut -->
+                    <div class="timing-inputs-group">
+                      <label class="time-input-field" [for]="'reel-start-num-' + reel.id + '-' + segIndex">
+                        <span>start time</span>
+                        <span class="time-input-wrap">
+                          <input [id]="'reel-start-num-' + reel.id + '-' + segIndex" type="number" min="0" [max]="source.duration"
+                            step="0.1" [ngModel]="seg.start"
+                            (ngModelChange)="updateReelSegmentFromInput(reel, segIndex, 'start', $event, reelVideo)" />
+                          <span>sec</span>
+                        </span>
+                      </label>
+
+                      <label class="time-input-field" [for]="'reel-end-num-' + reel.id + '-' + segIndex">
+                        <span>end time</span>
+                        <span class="time-input-wrap">
+                          <input [id]="'reel-end-num-' + reel.id + '-' + segIndex" type="number" min="0" [max]="source.duration" step="0.1"
+                            [ngModel]="seg.end"
+                            (ngModelChange)="updateReelSegmentFromInput(reel, segIndex, 'end', $event, reelVideo)" />
+                          <span>sec</span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                  }
+
+                  <div class="cuts-footer-row">
+                    <button type="button" class="button button-outline add-cut-btn" (click)="addSegmentToReel(reel)">
+                      + Add another cut to Reel {{ reel.id }}
+                    </button>
+                    <span class="cuts-total-badge">
+                      Total: <strong>{{ clipDuration(reel).toFixed(1) }}s</strong> ({{ reel.segments.length }} {{ reel.segments.length === 1 ? 'cut' : 'cuts' }})
+                    </span>
+                  </div>
+                </div>
+
+                <div class="timing-action-row">
                   <button class="button button-primary generate-btn" [disabled]="reel.aiLoading"
                     (click)="generateReel(reel)">
                     @if (reel.aiLoading) {
-                    <span class="btn-spinner"></span> Generating with AI…
+                    <span class="btn-spinner"></span> {{ reel.aiContentEnabled ? 'Generating with AI…' : 'Generating Subtitles…' }}
                     } @else {
-                    Generate
+                    {{ reel.aiContentEnabled ? 'Generate' : (reel.subtitlesEnabled ? 'Generate Subtitles' : 'Continue') }}
                     }
                   </button>
                 </div>
@@ -497,16 +859,28 @@
               </div>
               } @else {
               <!-- STATE 2: GENERATED DETAILS MODE (WIREFRAME 1) -->
-              <div class="generated-card-body">
-                <!-- Left column: Vertical video preview -->
+              <div class="generated-card-body" [class.is-landscape]="reel.aspectRatio === '16:9'">
+                <!-- Left column: Video preview (9:16 vertical or 16:9 landscape) -->
                 <div class="generated-preview-column">
-                  <div class="vertical-preview-box">
+                  <div class="vertical-preview-box" [class.landscape-preview-box]="reel.aspectRatio === '16:9'">
                     <video #reelVideo [src]="source.previewUrl" controls playsinline preload="metadata"
                       (loadedmetadata)="initializeReelPreview(reel, reelVideo)"
                       (play)="onReelPreviewPlay(reel, reelVideo)" (timeupdate)="updateReelPreviewTime(reel, reelVideo)"
                       [attr.aria-label]="'Preview Reel ' + reel.id">
                     </video>
-                    <span class="preview-badge">{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+                    @if (selectedLogoUrl(reel); as logoUrl) {
+                    <img class="live-logo-overlay" [src]="logoUrl" alt="" />
+                    }
+                    @if (activeSubtitleTokens(reel); as tokens) {
+                    <div class="live-subtitle-overlay" [class.is-landscape]="reel.aspectRatio === '16:9'" aria-live="off">
+                      <span class="live-subtitle-pill">
+                        @for (tok of tokens; track $index) {
+                        <span class="live-sub-word" [class.is-active]="tok.active">{{ tok.word }}</span>
+                        }
+                      </span>
+                    </div>
+                    }
+                    <span class="preview-badge">{{ reel.aspectRatio }} · {{ formatSegmentsLabel(reel.segments) }}</span>
                   </div>
                 </div>
 
@@ -527,6 +901,52 @@
                       <option [ngValue]="true">Yes — share to feed</option>
                       <option [ngValue]="false">No — Reels tab only</option>
                     </select>
+                  </div>
+
+                  <!-- Subtitles Review & Editor Panel -->
+                  <div class="subtitles-panel">
+                    <div class="subtitles-panel-header">
+                      <div class="subtitles-panel-title">
+                        <span class="section-kicker">SUBTITLES</span>
+                        @if (reel.subtitlesEnabled && reel.subtitleLanguage) {
+                        <span class="lang-badge">Detected: {{ reel.subtitleLanguage }}</span>
+                        }
+                      </div>
+                      <div class="subtitles-panel-actions">
+                        <button type="button" class="sub-toggle-chip" [class.is-on]="reel.subtitlesEnabled"
+                          (click)="toggleReelSubtitles(reel, !reel.subtitlesEnabled)">
+                          {{ reel.subtitlesEnabled ? 'CC: ON' : 'CC: OFF' }}
+                        </button>
+                        @if (reel.subtitlesEnabled) {
+                        <button type="button" class="ai-regen-btn" [disabled]="reel.subtitlesLoading"
+                          (click)="regenerateSubtitles(reel, 'Reel ' + reel.id)">
+                          {{ reel.subtitlesLoading ? 'Detecting…' : '↻ Re-detect Audio' }}
+                        </button>
+                        }
+                      </div>
+                    </div>
+
+                    @if (reel.subtitleError) {
+                    <p class="field-error">{{ reel.subtitleError }}</p>
+                    }
+
+                    @if (reel.subtitlesEnabled && reel.subtitlesLoading) {
+                    <p class="subtitles-hint">Extracting audio, detecting language, and aligning subtitles…</p>
+                    } @else if (reel.subtitlesEnabled && reel.subtitleCues.length > 0) {
+                    <div class="subtitle-cues-list">
+                      @for (cue of reel.subtitleCues; track $index) {
+                      <div class="subtitle-cue-row">
+                        <span class="cue-time">{{ cue.start.toFixed(1) }}s–{{ cue.end.toFixed(1) }}s</span>
+                        <input type="text" [(ngModel)]="cue.text" (ngModelChange)="onReelSubtitleEdited(reel)"
+                          [attr.aria-label]="'Subtitle cue ' + ($index + 1)" />
+                        <button type="button" class="cue-delete-btn" (click)="removeReelSubtitleCue(reel, $index)"
+                          title="Remove caption line">✕</button>
+                      </div>
+                      }
+                    </div>
+                    } @else if (reel.subtitlesEnabled) {
+                    <p class="subtitles-hint">Click "Re-detect Audio" to transcribe and sync subtitles.</p>
+                    }
                   </div>
                 </div>
               </div>
@@ -564,6 +984,14 @@
             }
           </div>
           <div class="publish-actions">
+            <button class="button button-outline save-local-btn" [disabled]="!canSaveLocal" (click)="saveLocally()"
+              title="Store all videos and matching metadata text files locally without uploading to YouTube or Instagram">
+              @if (isSavingLocally) {
+              <span class="btn-spinner"></span> Saving locally ({{ localSaveProgress }}/{{ localSaveTotal }})…
+              } @else {
+              💾 Save locally (no upload)
+              }
+            </button>
             @if (clips.length > 0 && !youtubeConnected) {
             <button class="button button-outline" [disabled]="!youtubeConfigured || connectingYoutube || busy"
               (click)="connectYoutube()">
@@ -613,9 +1041,9 @@
             <div class="publish-index">{{ clip.id.toString().padStart(2, '0') }}</div>
             <div class="publish-item-copy">
               <strong>{{ clip.title }}</strong>
-              <span>{{ formatTime(clip.start) }} – {{ formatTime(clip.end) }}</span>
+              <span>{{ clip.aspectRatio }} · {{ formatSegmentsLabel(clip.segments) }}</span>
               @if (clip.state === 'rendering') {
-              <span class="render-state">{{ clip.progressPercent < 50 ? 'Rendering vertical video…'
+              <span class="render-state">{{ clip.progressPercent < 50 ? (clip.aspectRatio === '16:9' ? 'Rendering 16:9 landscape video…' : 'Rendering 9:16 vertical video…')
                   : 'Rendered; preparing upload…' }}</span>
                   }
                   @if (clip.youtubeUrl) {
@@ -642,9 +1070,9 @@
             <div class="publish-index">IG{{ reel.id }}</div>
             <div class="publish-item-copy">
               <strong>{{ instagramReelDisplayTitle(reel) }}</strong>
-              <span>{{ formatTime(reel.start) }} – {{ formatTime(reel.end) }}</span>
+              <span>{{ reel.aspectRatio }} · {{ formatSegmentsLabel(reel.segments) }}</span>
               @if (reel.state === 'rendering') {
-              <span class="render-state">Rendering Reel…</span>
+              <span class="render-state">{{ reel.aspectRatio === '16:9' ? 'Rendering 16:9 Reel…' : 'Rendering 9:16 Reel…' }}</span>
               }
               @if (reel.state === 'uploading') {
               <span class="render-state">Uploading and publishing to Instagram…</span>
@@ -687,6 +1115,11 @@
           @if (!allUploadsComplete) {
           <button class="button button-quiet" (click)="cancelPublishView()">Cancel</button>
           }
+          @if (!busy) {
+          <button class="button button-outline" (click)="saveLocally()" title="Save all videos and metadata text files locally">
+            💾 Save locally (no upload)
+          </button>
+          }
           @if (!busy && hasFailedClips) {
           <button class="button button-primary" (click)="retryFailed()">Retry failed items <span>↻</span></button>
           }
@@ -720,6 +1153,85 @@
       <button class="button button-primary" [disabled]="cancelRequestInProgress" (click)="confirmCancelPublish()">
         {{ cancelRequestInProgress ? 'Canceling…' : 'Yes, cancel and return' }}
       </button>
+    </div>
+  </section>
+</div>
+}
+
+@if (localSaveResultModalOpen && localSaveResult) {
+<div class="dialog-backdrop" role="presentation" (click)="closeLocalSaveModal()">
+  <section class="confirm-dialog local-save-dialog" role="dialog" aria-modal="true" aria-labelledby="local-save-title"
+    (click)="$event.stopPropagation()">
+    <div class="dialog-header-row">
+      <div>
+        <span class="section-kicker">LOCAL STORAGE READY</span>
+        <h2 id="local-save-title">Files saved to your local machine</h2>
+      </div>
+      <button class="button button-quiet dialog-close-x" (click)="closeLocalSaveModal()" aria-label="Close dialog">✕</button>
+    </div>
+
+    <p class="dialog-desc">
+      Your videos and matching <code>.txt</code> metadata files have been saved locally. <strong>No content was uploaded to YouTube or Instagram.</strong> You can now use these text files to manually copy and paste details.
+    </p>
+
+    <div class="saved-folders-summary">
+      @if (localSaveResult.savedShorts.length > 0) {
+      <div class="folder-summary-card">
+        <div class="folder-card-top">
+          <span class="folder-badge">SHORTS FOLDER ({{ localSaveResult.savedShorts.length }})</span>
+          <button type="button" class="button button-outline folder-open-btn" (click)="openLocalFolder('shorts')">
+            📁 Open in Finder
+          </button>
+        </div>
+        <code class="folder-path" (click)="copyToClipboard(localSaveResult.shortsFolder, 'Shorts folder path')"
+          title="Click to copy path">{{ localSaveResult.shortsFolder }}</code>
+        <ul class="saved-files-list">
+          @for (item of localSaveResult.savedShorts; track item.id) {
+          <li>
+            <div class="file-entry video-entry">
+              <span class="file-icon">🎬</span>
+              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}</span>
+            </div>
+            <div class="file-entry txt-entry">
+              <span class="file-icon">📄</span>
+              <span class="file-name" [title]="item.txtFileName">{{ item.txtFileName }}</span>
+            </div>
+          </li>
+          }
+        </ul>
+      </div>
+      }
+
+      @if (localSaveResult.savedReels.length > 0) {
+      <div class="folder-summary-card">
+        <div class="folder-card-top">
+          <span class="folder-badge">REELS FOLDER ({{ localSaveResult.savedReels.length }})</span>
+          <button type="button" class="button button-outline folder-open-btn" (click)="openLocalFolder('reels')">
+            📁 Open in Finder
+          </button>
+        </div>
+        <code class="folder-path" (click)="copyToClipboard(localSaveResult.reelsFolder, 'Reels folder path')"
+          title="Click to copy path">{{ localSaveResult.reelsFolder }}</code>
+        <ul class="saved-files-list">
+          @for (item of localSaveResult.savedReels; track item.id) {
+          <li>
+            <div class="file-entry video-entry">
+              <span class="file-icon">🎬</span>
+              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}</span>
+            </div>
+            <div class="file-entry txt-entry">
+              <span class="file-icon">📄</span>
+              <span class="file-name" [title]="item.txtFileName">{{ item.txtFileName }}</span>
+            </div>
+          </li>
+          }
+        </ul>
+      </div>
+      }
+    </div>
+
+    <div class="confirm-dialog-actions">
+      <button class="button button-primary" (click)="closeLocalSaveModal()">Done</button>
     </div>
   </section>
 </div>
