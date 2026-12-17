@@ -1996,13 +1996,20 @@ def cancel_tasks(request: CancelTasksRequest) -> dict[str, int]:
 def download_instagram_reel(rendered_id: str) -> FileResponse:
     if not re.fullmatch(r"[a-f0-9]{32}", rendered_id):
         raise HTTPException(status_code=404, detail="The prepared Reel was not found.")
-    reel_path = INSTAGRAM_REEL_DIR / f"{rendered_id}.mp4"
+    candidate = _rendered.get(rendered_id)
+    if candidate and candidate.suffix.lower() == ".mp4" and candidate.is_file():
+        reel_path = candidate
+    else:
+        reel_path = INSTAGRAM_REEL_DIR / f"{rendered_id}.mp4"
     if not reel_path.is_file():
         raise HTTPException(status_code=404, detail="The prepared Reel was not found. Render it again.")
+    allowed_dirs = {INSTAGRAM_REEL_DIR.resolve(), REEL_DIR.resolve()}
+    if reel_path.resolve().parent not in allowed_dirs:
+        raise HTTPException(status_code=404, detail="The prepared Reel was not found.")
     return FileResponse(
         reel_path,
         media_type="video/mp4",
-        filename=f"instagram_reel_{rendered_id}.mp4",
+        filename=reel_path.name if reel_path.parent == REEL_DIR else f"instagram_reel_{rendered_id}.mp4",
     )
 
 
@@ -2141,12 +2148,49 @@ def _generate_reel_txt(reel: LocalExportReelItem) -> str:
     return "\n".join(lines)
 
 
+def _relocate_rendered_video(
+    source_path: Path | None,
+    target_path: Path,
+    claimed_sources: set[Path],
+) -> tuple[int | None, bool]:
+    """
+    Move a rendered file to its titled local export path instead of duplicating it.
+    Returns (file_size, already_present).
+    """
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if source_path and source_path.is_file():
+        resolved_src = source_path.resolve()
+        resolved_dst = target_path.resolve()
+        if resolved_src == resolved_dst:
+            claimed_sources.add(resolved_dst)
+            return target_path.stat().st_size, True
+        try:
+            if resolved_src in claimed_sources:
+                shutil.copy2(source_path, target_path)
+            else:
+                shutil.move(str(source_path), str(target_path))
+                claimed_sources.add(resolved_dst)
+        except OSError as error:
+            logger.exception("Could not save rendered video %s -> %s", source_path, target_path)
+            raise HTTPException(
+                status_code=500,
+                detail="Could not store the rendered video locally. Check folder permissions and disk space.",
+            ) from error
+        return target_path.stat().st_size, False
+
+    if target_path.is_file():
+        claimed_sources.add(target_path.resolve())
+        return target_path.stat().st_size, True
+    return None, False
+
+
 @app.post("/api/export/save-local")
 def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
     saved_shorts = []
     saved_reels = []
     used_short_names: set[str] = set()
     used_reel_names: set[str] = set()
+    claimed_sources: set[Path] = set()
 
     for clip in request.shorts:
         clean_title = _sanitize_filename(clip.title)
@@ -2173,11 +2217,13 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
                 if candidate.is_file():
                     source_video_path = candidate
 
-        file_size = None
-        if source_video_path and source_video_path.is_file():
-            if source_video_path.resolve() != target_video_path.resolve():
-                shutil.copy2(source_video_path, target_video_path)
-            file_size = target_video_path.stat().st_size
+        file_size, already_present = _relocate_rendered_video(
+            source_video_path,
+            target_video_path,
+            claimed_sources,
+        )
+        if clip.renderedId and target_video_path.is_file():
+            _rendered[clip.renderedId] = target_video_path
 
         txt_content = _generate_short_txt(clip)
         target_txt_path.write_text(txt_content, encoding="utf-8")
@@ -2197,6 +2243,7 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
             "txtPath": str(target_txt_path.resolve()),
             "folder": str(OUTPUT_DIR.resolve()),
             "fileSize": file_size,
+            "alreadyPresent": already_present,
         })
 
     for reel in request.reels:
@@ -2214,33 +2261,33 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
 
         video_filename = f"{base_name}.mp4"
         txt_filename = f"{base_name}.txt"
+        target_video_path = REEL_DIR / video_filename
+        target_txt_path = REEL_DIR / txt_filename
 
         source_video_path = None
         if reel.renderedId:
             source_video_path = _rendered.get(reel.renderedId)
             if not source_video_path or not source_video_path.is_file():
-                candidate = INSTAGRAM_REEL_DIR / f"{reel.renderedId}.mp4"
-                if candidate.is_file():
-                    source_video_path = candidate
+                for candidate_dir in (INSTAGRAM_REEL_DIR, REEL_DIR):
+                    candidate = candidate_dir / f"{reel.renderedId}.mp4"
+                    if candidate.is_file():
+                        source_video_path = candidate
+                        break
 
-        target_dirs = [REEL_DIR, INSTAGRAM_REEL_DIR]
-        file_size = None
-        for r_dir in target_dirs:
-            r_dir.mkdir(parents=True, exist_ok=True)
-            r_vid = r_dir / video_filename
-            r_txt = r_dir / txt_filename
+        file_size, already_present = _relocate_rendered_video(
+            source_video_path,
+            target_video_path,
+            claimed_sources,
+        )
+        if reel.renderedId and target_video_path.is_file():
+            _rendered[reel.renderedId] = target_video_path
 
-            if source_video_path and source_video_path.is_file():
-                if source_video_path.resolve() != r_vid.resolve():
-                    shutil.copy2(source_video_path, r_vid)
-                file_size = r_vid.stat().st_size
-
-            txt_content = _generate_reel_txt(reel)
-            r_txt.write_text(txt_content, encoding="utf-8")
-            if reel.subtitlesEnabled and reel.subtitleCues:
-                srt_content = format_cues_as_srt(reel.subtitleCues)
-                if srt_content:
-                    (r_dir / f"{base_name}.srt").write_text(srt_content, encoding="utf-8")
+        txt_content = _generate_reel_txt(reel)
+        target_txt_path.write_text(txt_content, encoding="utf-8")
+        if reel.subtitlesEnabled and reel.subtitleCues:
+            srt_content = format_cues_as_srt(reel.subtitleCues)
+            if srt_content:
+                (REEL_DIR / f"{base_name}.srt").write_text(srt_content, encoding="utf-8")
 
         saved_reels.append({
             "kind": "reel",
@@ -2248,11 +2295,18 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
             "title": first_line or f"Reel {reel.id}",
             "videoFileName": video_filename,
             "txtFileName": txt_filename,
-            "videoPath": str((REEL_DIR / video_filename).resolve()),
-            "txtPath": str((REEL_DIR / txt_filename).resolve()),
+            "videoPath": str(target_video_path.resolve()),
+            "txtPath": str(target_txt_path.resolve()),
             "folder": str(REEL_DIR.resolve()),
             "fileSize": file_size,
+            "alreadyPresent": already_present,
         })
+
+    reused_count = sum(1 for item in (*saved_shorts, *saved_reels) if item.get("alreadyPresent"))
+    if reused_count and reused_count == len(saved_shorts) + len(saved_reels):
+        summary_msg = f"All {reused_count} video file(s) are already present locally; updated metadata text files without creating duplicates."
+    else:
+        summary_msg = f"Successfully stored {len(saved_shorts)} Short(s) and {len(saved_reels)} Reel(s) locally without duplicate copies."
 
     return {
         "success": True,
@@ -2260,7 +2314,7 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
         "savedReels": saved_reels,
         "shortsFolder": str(OUTPUT_DIR.resolve()),
         "reelsFolder": str(REEL_DIR.resolve()),
-        "message": f"Successfully stored {len(saved_shorts)} Short(s) and {len(saved_reels)} Reel(s) with matching metadata text files locally.",
+        "message": summary_msg,
     }
 
 
@@ -2540,18 +2594,23 @@ def upload_instagram_reel(request: InstagramUploadRequest) -> dict[str, str | bo
         rendered_path = _rendered.get(request.renderedId)
         if (
             rendered_path is None
-            or rendered_path.name != f"{request.renderedId}.mp4"
+            or rendered_path.suffix.lower() != ".mp4"
             or not rendered_path.is_file()
         ):
             raise HTTPException(status_code=404, detail="The rendered Reel was not found. Render it again.")
         try:
             resolved_path = rendered_path.resolve(strict=True)
-            reel_dir = INSTAGRAM_REEL_DIR.resolve(strict=True)
+            ig_dir = INSTAGRAM_REEL_DIR.resolve(strict=True)
+            allowed_dirs = {ig_dir}
+            if REEL_DIR.exists():
+                allowed_dirs.add(REEL_DIR.resolve())
             file_size = resolved_path.stat().st_size
         except OSError as error:
             logger.exception("Could not inspect the rendered Instagram Reel.")
             raise HTTPException(status_code=500, detail="Could not read the rendered Reel.") from error
-        if resolved_path.parent != reel_dir:
+        if resolved_path.parent not in allowed_dirs:
+            raise HTTPException(status_code=404, detail="The rendered Reel was not found. Render it again.")
+        if resolved_path.parent == ig_dir and rendered_path.name != f"{request.renderedId}.mp4":
             raise HTTPException(status_code=404, detail="The rendered Reel was not found. Render it again.")
         if file_size <= 0:
             raise HTTPException(status_code=422, detail="The rendered Reel is empty. Render it again.")

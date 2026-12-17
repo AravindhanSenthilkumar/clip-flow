@@ -54,13 +54,23 @@ class TestLocalExport(unittest.TestCase):
             saved_item = data["savedShorts"][0]
             self.assertEqual(saved_item["videoFileName"], "GTA 6 Insane Drift Stunt.webm")
             self.assertEqual(saved_item["txtFileName"], "GTA 6 Insane Drift Stunt.txt")
+            self.assertFalse(saved_item["alreadyPresent"])
 
-            # Check that files exist on disk with matching base name
+            # Check that only ONE video file exists on disk (UUID file was moved, not duplicated)
             target_vid = OUTPUT_DIR / "GTA 6 Insane Drift Stunt.webm"
             target_txt = OUTPUT_DIR / "GTA 6 Insane Drift Stunt.txt"
+            self.assertFalse(dummy_video.exists())
             self.assertTrue(target_vid.is_file())
             self.assertTrue(target_txt.is_file())
             self.assertEqual(target_vid.read_bytes(), b"dummy_short_video_content")
+
+            # Re-saving the same rendered clip should recognize the file is already present
+            second_resp = self.client.post("/api/export/save-local", json=payload)
+            self.assertEqual(second_resp.status_code, 200)
+            second_data = second_resp.json()
+            self.assertTrue(second_data["savedShorts"][0]["alreadyPresent"])
+            self.assertTrue(target_vid.is_file())
+            self.assertFalse(dummy_video.exists())
 
             txt_content = target_txt.read_text(encoding="utf-8")
             self.assertIn("TITLE:", txt_content)
@@ -108,21 +118,28 @@ class TestLocalExport(unittest.TestCase):
             saved_item = data["savedReels"][0]
             self.assertEqual(saved_item["videoFileName"], "Sunset cruise through Vice City streets!.mp4")
             self.assertEqual(saved_item["txtFileName"], "Sunset cruise through Vice City streets!.txt")
+            self.assertFalse(saved_item["alreadyPresent"])
 
-            # Check that files exist in both REEL_DIR and INSTAGRAM_REEL_DIR
-            for folder in [REEL_DIR, INSTAGRAM_REEL_DIR]:
-                target_vid = folder / "Sunset cruise through Vice City streets!.mp4"
-                target_txt = folder / "Sunset cruise through Vice City streets!.txt"
-                self.assertTrue(target_vid.is_file())
-                self.assertTrue(target_txt.is_file())
-                self.assertEqual(target_vid.read_bytes(), b"dummy_reel_video_content")
+            # Check that a single copy lives in REEL_DIR with zero duplicates in INSTAGRAM_REEL_DIR
+            target_vid = REEL_DIR / "Sunset cruise through Vice City streets!.mp4"
+            target_txt = REEL_DIR / "Sunset cruise through Vice City streets!.txt"
+            self.assertFalse(dummy_reel.exists())
+            self.assertFalse((INSTAGRAM_REEL_DIR / "Sunset cruise through Vice City streets!.mp4").exists())
+            self.assertTrue(target_vid.is_file())
+            self.assertTrue(target_txt.is_file())
+            self.assertEqual(target_vid.read_bytes(), b"dummy_reel_video_content")
 
-                txt_content = target_txt.read_text(encoding="utf-8")
-                self.assertIn("CAPTION:", txt_content)
-                self.assertIn("Sunset cruise through Vice City streets!", txt_content)
-                self.assertIn("SHARE TO FEED:", txt_content)
-                self.assertIn("Yes — share to feed", txt_content)
-                self.assertIn("00:05 - 00:15 (Total: 10.0s)", txt_content)
+            txt_content = target_txt.read_text(encoding="utf-8")
+            self.assertIn("CAPTION:", txt_content)
+            self.assertIn("Sunset cruise through Vice City streets!", txt_content)
+            self.assertIn("SHARE TO FEED:", txt_content)
+            self.assertIn("Yes — share to feed", txt_content)
+            self.assertIn("00:05 - 00:15 (Total: 10.0s)", txt_content)
+
+            # Re-saving reuses the existing REEL_DIR file without duplicating
+            second_resp = self.client.post("/api/export/save-local", json=payload)
+            self.assertEqual(second_resp.status_code, 200)
+            self.assertTrue(second_resp.json()["savedReels"][0]["alreadyPresent"])
         finally:
             if dummy_reel.is_file():
                 dummy_reel.unlink()

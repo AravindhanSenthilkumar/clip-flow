@@ -1190,7 +1190,7 @@
           <li>
             <div class="file-entry video-entry">
               <span class="file-icon">🎬</span>
-              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}</span>
+              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}@if (item.alreadyPresent) { <small>(already present)</small> }</span>
             </div>
             <div class="file-entry txt-entry">
               <span class="file-icon">📄</span>
@@ -1217,7 +1217,7 @@
           <li>
             <div class="file-entry video-entry">
               <span class="file-icon">🎬</span>
-              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}</span>
+              <span class="file-name" [title]="item.videoFileName">{{ item.videoFileName }}@if (item.alreadyPresent) { <small>(already present)</small> }</span>
             </div>
             <div class="file-entry txt-entry">
               <span class="file-icon">📄</span>

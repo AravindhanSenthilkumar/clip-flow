@@ -254,6 +254,7 @@ export class App implements OnInit {
       txtPath: string;
       folder: string;
       fileSize?: number;
+      alreadyPresent?: boolean;
     }>;
     savedReels: Array<{
       id: number;
@@ -264,6 +265,7 @@ export class App implements OnInit {
       txtPath: string;
       folder: string;
       fileSize?: number;
+      alreadyPresent?: boolean;
     }>;
     message: string;
   } | null = null;
