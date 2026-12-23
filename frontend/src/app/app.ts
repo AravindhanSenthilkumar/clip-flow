@@ -558,6 +558,10 @@ export class App implements OnInit {
     return item.segments.reduce((acc, s) => acc + Math.max(0, s.end - s.start), 0);
   }
 
+  segmentDuration(seg: VideoSegment): number {
+    return Math.max(0, seg.end - seg.start);
+  }
+
   formatSegmentsLabel(segments: VideoSegment[]): string {
     if (!segments || segments.length === 0) {
       return '';
@@ -710,8 +714,12 @@ export class App implements OnInit {
     event: Event,
     video: HTMLVideoElement,
   ): void {
-    const value = Number((event.target as HTMLInputElement).value);
-    this.applyClipSegmentChange(clip, segIndex, boundary, value, video);
+    const inputEl = event.target as HTMLInputElement;
+    const value = Number(inputEl.value);
+    const updated = this.applyClipSegmentChange(clip, segIndex, boundary, value, video, true);
+    if (updated !== null) {
+      inputEl.value = String(updated);
+    }
   }
 
   updateClipSegmentFromInput(
@@ -724,7 +732,35 @@ export class App implements OnInit {
     if (value === null || value === undefined || !Number.isFinite(value)) {
       return;
     }
-    this.applyClipSegmentChange(clip, segIndex, boundary, Number(value), video);
+    this.applyClipSegmentChange(clip, segIndex, boundary, Number(value), video, false);
+  }
+
+  private applySegmentBoundaryUpdate(
+    seg: VideoSegment,
+    boundary: 'start' | 'end',
+    value: number,
+    duration: number,
+    enforceOrderForSlider: boolean,
+  ): number | null {
+    if (!Number.isFinite(value) || duration <= 0) {
+      return null;
+    }
+    let next = Math.max(0, Math.min(duration, value));
+    if (enforceOrderForSlider) {
+      const minGap = 0.1;
+      if (boundary === 'start') {
+        next = Math.min(next, Math.max(0, seg.end - minGap));
+      } else {
+        next = Math.max(next, Math.min(duration, seg.start + minGap));
+      }
+    }
+    next = Number(next.toFixed(2));
+    if (boundary === 'start') {
+      seg.start = next;
+    } else {
+      seg.end = next;
+    }
+    return next;
   }
 
   private applyClipSegmentChange(
@@ -733,32 +769,21 @@ export class App implements OnInit {
     boundary: 'start' | 'end',
     value: number,
     video: HTMLVideoElement,
-  ): void {
-    if (!clip.segments[segIndex]) {
-      return;
+    enforceOrderForSlider: boolean,
+  ): number | null {
+    const seg = clip.segments[segIndex];
+    if (!seg) {
+      return null;
     }
     const duration = this.source?.duration ?? 0;
-    const seg = clip.segments[segIndex];
-    const clamped = Math.max(0, Math.min(duration, value));
-    if (boundary === 'start') {
-      seg.start = Number(clamped.toFixed(2));
-      if (seg.start >= seg.end - 0.5) {
-        seg.end = Math.min(duration, Number((seg.start + 0.5).toFixed(2)));
-        if (seg.end <= seg.start) {
-          seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
-        }
-      }
-    } else {
-      seg.end = Number(clamped.toFixed(2));
-      if (seg.end <= seg.start + 0.5) {
-        seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
-      }
+    const updated = this.applySegmentBoundaryUpdate(seg, boundary, value, duration, enforceOrderForSlider);
+    if (updated === null) {
+      return null;
     }
-    seg.start = Number(seg.start.toFixed(2));
-    seg.end = Number(seg.end.toFixed(2));
     this.syncClipBoundaries(clip);
-    this.onClipSelectionChanged(clip, boundary, video, boundary === 'start' ? seg.start : seg.end);
+    this.onClipSelectionChanged(clip, boundary, video, updated);
     this.changeDetector.markForCheck();
+    return updated;
   }
 
   updateReelSegmentBoundary(
@@ -768,8 +793,12 @@ export class App implements OnInit {
     event: Event,
     video: HTMLVideoElement,
   ): void {
-    const value = Number((event.target as HTMLInputElement).value);
-    this.applyReelSegmentChange(reel, segIndex, boundary, value, video);
+    const inputEl = event.target as HTMLInputElement;
+    const value = Number(inputEl.value);
+    const updated = this.applyReelSegmentChange(reel, segIndex, boundary, value, video, true);
+    if (updated !== null) {
+      inputEl.value = String(updated);
+    }
   }
 
   updateReelSegmentFromInput(
@@ -782,7 +811,7 @@ export class App implements OnInit {
     if (value === null || value === undefined || !Number.isFinite(value)) {
       return;
     }
-    this.applyReelSegmentChange(reel, segIndex, boundary, Number(value), video);
+    this.applyReelSegmentChange(reel, segIndex, boundary, Number(value), video, false);
   }
 
   private applyReelSegmentChange(
@@ -791,32 +820,21 @@ export class App implements OnInit {
     boundary: 'start' | 'end',
     value: number,
     video: HTMLVideoElement,
-  ): void {
-    if (!reel.segments[segIndex]) {
-      return;
+    enforceOrderForSlider: boolean,
+  ): number | null {
+    const seg = reel.segments[segIndex];
+    if (!seg) {
+      return null;
     }
     const duration = this.source?.duration ?? 0;
-    const seg = reel.segments[segIndex];
-    const clamped = Math.max(0, Math.min(duration, value));
-    if (boundary === 'start') {
-      seg.start = Number(clamped.toFixed(2));
-      if (seg.start >= seg.end - 0.5) {
-        seg.end = Math.min(duration, Number((seg.start + 0.5).toFixed(2)));
-        if (seg.end <= seg.start) {
-          seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
-        }
-      }
-    } else {
-      seg.end = Number(clamped.toFixed(2));
-      if (seg.end <= seg.start + 0.5) {
-        seg.start = Math.max(0, Number((seg.end - 0.5).toFixed(2)));
-      }
+    const updated = this.applySegmentBoundaryUpdate(seg, boundary, value, duration, enforceOrderForSlider);
+    if (updated === null) {
+      return null;
     }
-    seg.start = Number(seg.start.toFixed(2));
-    seg.end = Number(seg.end.toFixed(2));
     this.syncReelBoundaries(reel);
-    this.onInstagramSelectionChanged(reel, boundary, video, boundary === 'start' ? seg.start : seg.end);
+    this.onInstagramSelectionChanged(reel, boundary, video, updated);
     this.changeDetector.markForCheck();
+    return updated;
   }
 
   get durationLabel(): string {
@@ -2352,26 +2370,7 @@ export class App implements OnInit {
 
   updateClipBoundary(clip: Clip, boundary: 'start' | 'end', value: number): void {
     const duration = this.source?.duration ?? 0;
-    if (!Number.isFinite(value)) {
-      return;
-    }
-    const selectedTime = Math.max(0, Math.min(duration, Number(value)));
-    if (boundary === 'start') {
-      clip.start = selectedTime;
-      if (clip.start >= clip.end - 1.0) {
-        clip.end = Math.min(duration, Number((clip.start + 1.0).toFixed(2)));
-        if (clip.end <= clip.start) {
-          clip.start = Math.max(0, Number((clip.end - 1.0).toFixed(2)));
-        }
-      }
-    } else {
-      clip.end = selectedTime;
-      if (clip.end <= clip.start + 1.0) {
-        clip.start = Math.max(0, Number((clip.end - 1.0).toFixed(2)));
-      }
-    }
-    clip.start = Number(clip.start.toFixed(2));
-    clip.end = Number(clip.end.toFixed(2));
+    this.applySegmentBoundaryUpdate(clip, boundary, Number(value), duration, false);
   }
 
   updateClipBoundaryFromInput(
@@ -2469,28 +2468,9 @@ export class App implements OnInit {
     video: HTMLVideoElement,
   ): void {
     const duration = this.source?.duration ?? 0;
-    if (!Number.isFinite(value) || duration <= 0) {
+    if (this.applySegmentBoundaryUpdate(reel, boundary, value, duration, false) === null) {
       return;
     }
-
-    const selectedTime = Math.max(0, Math.min(duration, value));
-    if (boundary === 'start') {
-      reel.start = selectedTime;
-      if (reel.start >= reel.end - 1.0) {
-        reel.end = Math.min(duration, Number((reel.start + 1.0).toFixed(2)));
-        if (reel.end <= reel.start) {
-          reel.start = Math.max(0, Number((reel.end - 1.0).toFixed(2)));
-        }
-      }
-    } else {
-      reel.end = selectedTime;
-      if (reel.end <= reel.start + 1.0) {
-        reel.start = Math.max(0, Number((reel.end - 1.0).toFixed(2)));
-      }
-    }
-
-    reel.start = Number(reel.start.toFixed(2));
-    reel.end = Number(reel.end.toFixed(2));
     this.onInstagramSelectionChanged(reel, boundary, video);
   }
 
