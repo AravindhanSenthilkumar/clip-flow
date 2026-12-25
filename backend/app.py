@@ -58,6 +58,7 @@ SOURCE_DIR = DATA_DIR / "sources"
 OUTPUT_DIR = DATA_DIR / "shorts"
 INSTAGRAM_REEL_DIR = DATA_DIR / "instagram-reels"
 REEL_DIR = DATA_DIR / "reels"
+CLIPS_DIR = DATA_DIR / "clips"
 AI_GRID_DIR = DATA_DIR / "ai_grids"
 SUBTITLES_TMP_DIR = DATA_DIR / "subtitles_tmp"
 LOGO_DIR = DATA_DIR / "logos"
@@ -197,6 +198,7 @@ SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 INSTAGRAM_REEL_DIR.mkdir(parents=True, exist_ok=True)
 REEL_DIR.mkdir(parents=True, exist_ok=True)
+CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 LOGO_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Clipflow Studio API", version="1.0.0")
@@ -433,7 +435,8 @@ class RenderRequest(BaseModel):
     segments: list[VideoSegment] = Field(default_factory=list)
     resizeMode: Literal["crop", "fit"] = "crop"
     aspectRatio: Literal["9:16", "16:9"] = "9:16"
-    outputType: Literal["youtube_short", "instagram_reel"] = "youtube_short"
+    outputType: Literal["youtube_short", "instagram_reel", "quick_clip"] = "youtube_short"
+    clipNumber: int | None = Field(default=None, ge=1, le=200)
     logoMode: Literal["default", "custom", "none"] = "default"
     logoId: str | None = None
     subtitlesEnabled: bool = False
@@ -534,7 +537,7 @@ class LocalExportRequest(BaseModel):
 
 
 class OpenFolderRequest(BaseModel):
-    folderType: Literal["shorts", "reels"] = "shorts"
+    folderType: Literal["shorts", "reels", "clips"] = "shorts"
 
 
 def _parse_ai_metadata(text: str) -> dict[str, str]:
@@ -1443,19 +1446,152 @@ def _resolve_logo_path(logo_mode: str, logo_id: str | None) -> Path | None:
     raise HTTPException(status_code=404, detail="The selected logo could not be found. Choose another logo or upload it again.")
 
 
-def _prepare_logo_watermark(raw_path: Path, dest_png_path: Path, box_size: int = 150) -> Path:
+_HDR10_PQ_M1 = 2610.0 / 16384.0
+_HDR10_PQ_M2 = (2523.0 / 4096.0) * 128.0
+_HDR10_PQ_C1 = 3424.0 / 4096.0
+_HDR10_PQ_C2 = (2413.0 / 4096.0) * 32.0
+_HDR10_PQ_C3 = (2392.0 / 4096.0) * 32.0
+
+
+def _is_hdr10_png(path: Path) -> bool:
+    """Return True if path is a PNG carrying a BT.2020 + SMPTE ST 2084 (PQ) cICP chunk."""
+    try:
+        with path.open("rb") as fh:
+            if fh.read(8) != b"\x89PNG\r\n\x1a\n":
+                return False
+            while True:
+                header = fh.read(8)
+                if len(header) < 8:
+                    return False
+                length = int.from_bytes(header[:4], "big")
+                chunk_type = header[4:8]
+                if chunk_type == b"cICP":
+                    data = fh.read(min(length, 4))
+                    return len(data) == 4 and data[0] == 9 and data[1] == 16
+                if chunk_type in (b"IDAT", b"IEND"):
+                    return False
+                fh.seek(length + 4, os.SEEK_CUR)
+    except OSError:
+        return False
+
+
+def _srgb_uint8_to_hdr10_pq_rgba16(rgba_u8: Any, white_nits: float = 203.0) -> Any:
+    """Convert an 8-bit sRGB RGBA NumPy array into 16-bit BT.2020 + SMPTE 2084 PQ RGBA."""
+    import numpy as np
+
+    rgb = rgba_u8[:, :, :3].astype(np.float64) / 255.0
+    lin_709 = np.where(rgb <= 0.04045, rgb / 12.92, np.power((rgb + 0.055) / 1.055, 2.4))
+    m_709_to_2020 = np.array([
+        [0.627404, 0.329283, 0.043313],
+        [0.069097, 0.919540, 0.011362],
+        [0.016391, 0.088013, 0.895595],
+    ], dtype=np.float64)
+    lin_2020 = np.clip(np.einsum("ij,hwj->hwi", m_709_to_2020, lin_709), 0.0, 1.0)
+    lum = np.power(np.clip(lin_2020 * (white_nits / 10000.0), 0.0, 1.0), _HDR10_PQ_M1)
+    pq = np.power((_HDR10_PQ_C1 + _HDR10_PQ_C2 * lum) / (1.0 + _HDR10_PQ_C3 * lum), _HDR10_PQ_M2)
+    rgb16 = np.clip(np.round(pq * 65535.0), 0, 65535).astype(np.uint16)
+    alpha16 = rgba_u8[:, :, 3].astype(np.uint16) * 257
+    return np.dstack([rgb16, alpha16])
+
+
+def _write_hdr10_png16_cicp(dest_png_path: Path, rgba16: Any) -> None:
+    """Write a 16-bit/channel RGBA PNG tagged with BT.2020 SMPTE 2084 PQ cICP metadata."""
+    import struct
+    import zlib
+
+    height, width, _ = rgba16.shape
+    raw_rows = b"".join(b"\x00" + rgba16[y].astype(">u2").tobytes() for y in range(height))
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 16, 6, 0, 0, 0)
+    cicp = struct.pack(">BBBB", 9, 16, 0, 1)
+    idat = zlib.compress(raw_rows, level=6)
+    dest_png_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_png_path.write_bytes(
+        b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"cICP", cicp) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+    )
+
+
+def _decode_hdr10_png_to_srgb_pil(path: Path, white_nits: float = 203.0) -> Any:
+    """Decode an HDR10 cICP PNG via FFmpeg to 8-bit sRGB RGBA PIL Image for SDR preview/rendering."""
+    import numpy as np
+    from PIL import Image
+
+    raw_srgb_cmd = [
+        _ffmpeg_path("ffmpeg"),
+        "-hide_banner", "-loglevel", "error",
+        "-i", str(path),
+        "-pix_fmt", "rgba64le",
+        "-f", "rawvideo",
+        "-",
+    ]
+    with Image.open(path) as probe_im:
+        width, height = probe_im.size
+    proc = subprocess.run(raw_srgb_cmd, capture_output=True, check=True, timeout=30)
+    arr16 = np.frombuffer(proc.stdout, dtype=np.uint16).reshape((height, width, 4))
+    rgb_pq = arr16[:, :, :3].astype(np.float64) / 65535.0
+    alpha8 = (arr16[:, :, 3] // 257).astype(np.uint8)
+
+    ep = np.power(np.clip(rgb_pq, 0.0, 1.0), 1.0 / _HDR10_PQ_M2)
+    num = np.maximum(ep - _HDR10_PQ_C1, 0.0)
+    den = np.maximum(_HDR10_PQ_C2 - _HDR10_PQ_C3 * ep, 1e-12)
+    lin_2020 = np.power(num / den, 1.0 / _HDR10_PQ_M1) * (10000.0 / white_nits)
+
+    m_2020_to_709 = np.array([
+        [1.660491, -0.587641, -0.072850],
+        [-0.124550, 1.132900, -0.008349],
+        [-0.018151, -0.100579, 1.118730],
+    ], dtype=np.float64)
+    lin_709 = np.clip(np.einsum("ij,hwj->hwi", m_2020_to_709, lin_2020), 0.0, 1.0)
+    srgb = np.where(lin_709 <= 0.0031308, lin_709 * 12.92, 1.055 * np.power(lin_709, 1.0 / 2.4) - 0.055)
+    rgb8 = np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
+    return Image.fromarray(np.dstack([rgb8, alpha8]), mode="RGBA")
+
+
+def convert_logo_to_hdr10(raw_path: Path, dest_png_path: Path, white_nits: float = 203.0) -> Path:
+    """Convert an sRGB logo/photo into a 16-bit RGBA BT.2020 + SMPTE ST 2084 HDR10 PNG."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(raw_path) as opened:
+        img = ImageOps.exif_transpose(opened).convert("RGBA")
+        rgba_u8 = np.asarray(img, dtype=np.uint8)
+    rgba16 = _srgb_uint8_to_hdr10_pq_rgba16(rgba_u8, white_nits=white_nits)
+    _write_hdr10_png16_cicp(dest_png_path, rgba16)
+    return dest_png_path
+
+
+def _prepare_logo_watermark(
+    raw_path: Path,
+    dest_png_path: Path,
+    box_size: int = 150,
+    hdr10: bool = False,
+) -> Path:
     """
     Auto-resize any logo or photo from the logo/ folder into a crisp RGBA PNG watermark:
     - Applies EXIF orientation.
     - Transparent PNG/WebP/GIF logos keep their transparent silhouette scaled cleanly inside box_size.
     - Opaque photos/screenshots (e.g. 4K JPGs) are center-cropped to square with smooth rounded corners.
+    - When hdr10=True, preserves or converts into 16-bit BT.2020 + SMPTE ST 2084 PQ RGBA PNG.
     """
+    import numpy as np
     from PIL import Image, ImageDraw, ImageOps
 
-    dest_png_path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(raw_path) as opened:
-        img = ImageOps.exif_transpose(opened).convert("RGBA")
+    is_input_hdr10 = _is_hdr10_png(raw_path)
+    if is_input_hdr10 and hdr10:
+        return raw_path
 
+    dest_png_path.parent.mkdir(parents=True, exist_ok=True)
+    if is_input_hdr10:
+        img = _decode_hdr10_png_to_srgb_pil(raw_path)
+    else:
+        with Image.open(raw_path) as opened:
+            img = ImageOps.exif_transpose(opened).convert("RGBA")
+
+    try:
         alpha = img.getchannel("A")
         min_alpha, _max_alpha = alpha.getextrema()
         has_transparency = min_alpha < 245
@@ -1491,7 +1627,13 @@ def _prepare_logo_watermark(raw_path: Path, dest_png_path: Path, box_size: int =
             )
             img = Image.alpha_composite(img, border_overlay)
 
-        img.save(dest_png_path, format="PNG")
+        if hdr10:
+            rgba16 = _srgb_uint8_to_hdr10_pq_rgba16(np.asarray(img, dtype=np.uint8))
+            _write_hdr10_png16_cicp(dest_png_path, rgba16)
+        else:
+            img.save(dest_png_path, format="PNG")
+    finally:
+        img.close()
     return dest_png_path
 
 
@@ -1499,7 +1641,7 @@ def _prepare_logo_watermark(raw_path: Path, dest_png_path: Path, box_size: int =
 def list_logos() -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     folder_logos = _builtin_logo_files()
-    for logo_id, (name, _path) in folder_logos.items():
+    for logo_id, (name, path) in folder_logos.items():
         items.append({
             "id": logo_id,
             "name": name,
@@ -1507,6 +1649,7 @@ def list_logos() -> dict[str, Any]:
             "rawUrl": f"/api/logos/{logo_id}/file",
             "isDefault": logo_id == "default-logo",
             "isBuiltin": logo_id == "default-logo",
+            "isHdr10": _is_hdr10_png(path),
         })
 
     LOGO_DIR.mkdir(parents=True, exist_ok=True)
@@ -1522,6 +1665,7 @@ def list_logos() -> dict[str, Any]:
             "rawUrl": f"/api/logos/{logo_id}/file",
             "isDefault": False,
             "isBuiltin": False,
+            "isHdr10": _is_hdr10_png(custom[1]),
         })
 
     default_id = "default-logo" if "default-logo" in folder_logos else (items[0]["id"] if items else "none")
@@ -1665,8 +1809,21 @@ def _target_render_dimensions(
     return (1920, 1080) if is_landscape else (1080, 1920)
 
 
+def _next_available_clip_path(source_name: str, clip_number: int | None) -> Path:
+    """Choose a collision-free human-readable .webm filename inside CLIPS_DIR."""
+    CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    stem = _sanitize_filename(Path(source_name).stem, max_length=60) or "clip"
+    base_name = f"{stem}_Clip_{clip_number:02d}" if clip_number is not None else f"{stem}_Clip"
+    candidate = CLIPS_DIR / f"{base_name}.webm"
+    counter = 2
+    while candidate.exists():
+        candidate = CLIPS_DIR / f"{base_name} ({counter}).webm"
+        counter += 1
+    return candidate
+
+
 @app.post("/api/shorts/render")
-def render_short(request: RenderRequest) -> dict[str, str]:
+def render_short(request: RenderRequest) -> dict[str, Any]:
     source = _sources.get(request.sourceId)
     if not source or not source.path.is_file():
         raise HTTPException(status_code=404, detail="This source is no longer available. Load the video again.")
@@ -1679,11 +1836,12 @@ def render_short(request: RenderRequest) -> dict[str, str]:
     )
 
     is_instagram_reel = request.outputType == "instagram_reel"
+    is_quick_clip = request.outputType == "quick_clip"
     is_landscape = request.aspectRatio == "16:9"
     if is_instagram_reel:
         max_duration = MAX_INSTAGRAM_REEL_SECONDS
         min_duration = MIN_INSTAGRAM_REEL_SECONDS
-    elif is_landscape:
+    elif is_landscape or is_quick_clip:
         max_duration = MAX_VIDEO_SECONDS
         min_duration = 0
     else:
@@ -1693,16 +1851,26 @@ def render_short(request: RenderRequest) -> dict[str, str]:
     if total_duration < min_duration or total_duration <= 0 or total_duration > max_duration:
         if is_instagram_reel:
             detail = "Choose a Reel range from 3 seconds to 15 minutes."
-        elif is_landscape:
+        elif is_landscape or is_quick_clip:
             detail = "Choose a valid video range up to 12 hours."
         else:
             detail = "Choose a valid clip range of up to 3 minutes."
         raise HTTPException(status_code=422, detail=detail)
 
-    _set_progress(request.progressId, 0, "Rendering")
+    _set_progress(request.progressId, 0, "Extracting" if is_quick_clip else "Rendering")
     rendered_id = uuid.uuid4().hex
-    output_dir = INSTAGRAM_REEL_DIR if is_instagram_reel else OUTPUT_DIR
-    output_path = output_dir / f"{rendered_id}{'.mp4' if is_instagram_reel else '.webm'}"
+    if is_instagram_reel:
+        output_dir = INSTAGRAM_REEL_DIR
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{rendered_id}.mp4"
+    elif is_quick_clip:
+        output_dir = CLIPS_DIR
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f".tmp_{rendered_id}.webm"
+    else:
+        output_dir = OUTPUT_DIR
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{rendered_id}.webm"
     target_width, target_height = _target_render_dimensions(
         source.width,
         source.height,
@@ -1720,6 +1888,7 @@ def render_short(request: RenderRequest) -> dict[str, str]:
         else f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease:flags=lanczos,"
         f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
     )
+    is_hdr10_vp9 = not is_instagram_reel and "smpte2084" in source.color_options
     raw_logo_path = _resolve_logo_path(request.logoMode, request.logoId)
     has_logo = raw_logo_path is not None and raw_logo_path.is_file()
     prepared_logo_path: Path | None = None
@@ -1727,8 +1896,13 @@ def render_short(request: RenderRequest) -> dict[str, str]:
     if has_logo and raw_logo_path is not None:
         candidate_tmp_logo = SUBTITLES_TMP_DIR / f"logo_{rendered_id}.png"
         try:
-            logo_path = _prepare_logo_watermark(raw_logo_path, candidate_tmp_logo, box_size=logo_box_size)
-            prepared_logo_path = logo_path
+            logo_path = _prepare_logo_watermark(
+                raw_logo_path,
+                candidate_tmp_logo,
+                box_size=logo_box_size,
+                hdr10=is_hdr10_vp9,
+            )
+            prepared_logo_path = logo_path if logo_path != raw_logo_path else None
         except Exception as logo_err:
             if request.logoMode == "custom":
                 _delete_partial_file(candidate_tmp_logo)
@@ -1775,15 +1949,22 @@ def render_short(request: RenderRequest) -> dict[str, str]:
                 command.extend(["-i", str(logo_path)])
                 logo_idx = next_idx
                 next_idx += 1
-                filter_parts.append(f"[{logo_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
-                filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[withlogo]")
+                if is_hdr10_vp9:
+                    filter_parts.append(
+                        f"[{logo_idx}:v]scale={logo_box_size}:-1:flags=lanczos:out_color_matrix=bt2020:out_range=tv,format=yuva420p10le[logo]"
+                    )
+                    filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=yuv420p10[withlogo]")
+                else:
+                    filter_parts.append(f"[{logo_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
+                    filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[withlogo]")
                 current_v = "withlogo"
             if sub_overlay:
                 ffconcat_path, overlay_y = sub_overlay
                 command.extend(["-f", "concat", "-safe", "0", "-i", str(ffconcat_path)])
                 sub_idx = next_idx
                 next_idx += 1
-                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass[outv]")
+                overlay_fmt = ":format=yuv420p10" if is_hdr10_vp9 else ""
+                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass{overlay_fmt}[outv]")
                 current_v = "outv"
             else:
                 filter_parts[-1] = filter_parts[-1].replace("[withlogo]", "[outv]")
@@ -1815,15 +1996,19 @@ def render_short(request: RenderRequest) -> dict[str, str]:
                 "-cpu-used", "2",
                 "-row-mt", "1",
             ]
+            if is_hdr10_vp9:
+                vp9_opts.extend(["-profile:v", "2"])
             if max(target_width, target_height) >= 2560:
                 vp9_opts.extend(["-tile-columns", "2"])
             command.extend([
                 *vp9_opts,
-                "-pix_fmt", "yuv420p",
+                "-pix_fmt", "yuv420p10le" if is_hdr10_vp9 else "yuv420p",
                 "-c:a", "libopus",
                 "-b:a", "192k",
                 *source.color_options,
             ])
+        if is_quick_clip:
+            command.extend(["-f", "webm"])
         command.extend(["-t", str(clip_duration)])
         command.append(str(output_path))
     else:
@@ -1862,16 +2047,23 @@ def render_short(request: RenderRequest) -> dict[str, str]:
                 command.extend(["-i", str(logo_path)])
                 logo_input_idx = next_idx
                 next_idx += 1
-                filter_parts.append(f"[{logo_input_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
                 target_tag = "withlogo" if sub_overlay else "outv"
-                filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[{target_tag}]")
+                if is_hdr10_vp9:
+                    filter_parts.append(
+                        f"[{logo_input_idx}:v]scale={logo_box_size}:-1:flags=lanczos:out_color_matrix=bt2020:out_range=tv,format=yuva420p10le[logo]"
+                    )
+                    filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=yuv420p10[{target_tag}]")
+                else:
+                    filter_parts.append(f"[{logo_input_idx}:v]format=rgba,scale={logo_box_size}:-1[logo]")
+                    filter_parts.append(f"[{current_v}][logo]overlay={logo_margin}:{logo_margin}:format=auto[{target_tag}]")
                 current_v = target_tag
             if sub_overlay:
                 ffconcat_path, overlay_y = sub_overlay
                 command.extend(["-f", "concat", "-safe", "0", "-i", str(ffconcat_path)])
                 sub_idx = next_idx
                 next_idx += 1
-                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass[outv]")
+                overlay_fmt = ":format=yuv420p10" if is_hdr10_vp9 else ""
+                filter_parts.append(f"[{current_v}][{sub_idx}:v]overlay=0:{overlay_y}:eof_action=pass{overlay_fmt}[outv]")
                 current_v = "outv"
         else:
             filter_parts.append(f"[vjoined]{scale_filter}[outv]")
@@ -1903,16 +2095,20 @@ def render_short(request: RenderRequest) -> dict[str, str]:
                 "-cpu-used", "2",
                 "-row-mt", "1",
             ]
+            if is_hdr10_vp9:
+                vp9_opts.extend(["-profile:v", "2"])
             if max(target_width, target_height) >= 2560:
                 vp9_opts.extend(["-tile-columns", "2"])
             command.extend([
                 *vp9_opts,
-                "-pix_fmt", "yuv420p",
+                "-pix_fmt", "yuv420p10le" if is_hdr10_vp9 else "yuv420p",
                 *source.color_options,
             ])
             if has_audio:
                 command.extend(["-c:a", "libopus", "-b:a", "192k"])
 
+        if is_quick_clip:
+            command.extend(["-f", "webm"])
         command.extend(["-t", str(total_duration)])
         command.append(str(output_path))
     try:
@@ -1920,7 +2116,7 @@ def render_short(request: RenderRequest) -> dict[str, str]:
             command,
             total_duration,
             request.progressId,
-            100 if is_instagram_reel else 50,
+            100 if (is_instagram_reel or is_quick_clip) else 50,
         )
     except TaskCancelled as error:
         _delete_partial_file(output_path)
@@ -1949,16 +2145,34 @@ def render_short(request: RenderRequest) -> dict[str, str]:
         if prepared_logo_path is not None:
             _delete_partial_file(prepared_logo_path)
 
-    if is_instagram_reel:
+    if is_instagram_reel or is_quick_clip:
         try:
             output_is_empty = not output_path.is_file() or output_path.stat().st_size == 0
         except OSError as error:
             _delete_partial_file(output_path)
-            logger.exception("Could not verify the rendered Instagram Reel %s.", rendered_id)
-            raise HTTPException(status_code=500, detail="Could not verify the rendered Reel file.") from error
+            logger.exception("Could not verify rendered output %s.", rendered_id)
+            raise HTTPException(status_code=500, detail="Could not verify the rendered clip file.") from error
         if output_is_empty:
             _delete_partial_file(output_path)
-            raise HTTPException(status_code=422, detail="The rendered Reel is empty. Choose another source range.")
+            raise HTTPException(status_code=422, detail="The rendered clip is empty. Choose another source range.")
+
+    if is_quick_clip:
+        final_clip_path = _next_available_clip_path(source.name, request.clipNumber)
+        try:
+            os.replace(output_path, final_clip_path)
+        except OSError as error:
+            _delete_partial_file(output_path)
+            logger.exception("Could not finalize quick clip %s -> %s.", output_path, final_clip_path)
+            raise HTTPException(status_code=500, detail="Could not save the extracted clip to the clips folder.") from error
+        _rendered[rendered_id] = final_clip_path
+        _set_progress(request.progressId, 100, "Extracted", "completed")
+        return {
+            "id": rendered_id,
+            "fileName": final_clip_path.name,
+            "folder": str(CLIPS_DIR.resolve()),
+            "filePath": str(final_clip_path.resolve()),
+            "fileSize": final_clip_path.stat().st_size,
+        }
 
     _rendered[rendered_id] = output_path
     if is_instagram_reel:
@@ -2320,7 +2534,12 @@ def export_save_local(request: LocalExportRequest) -> dict[str, Any]:
 
 @app.post("/api/export/open-folder")
 def export_open_folder(request: OpenFolderRequest) -> dict[str, bool]:
-    target_dir = OUTPUT_DIR if request.folderType == "shorts" else REEL_DIR
+    folder_map = {
+        "shorts": OUTPUT_DIR,
+        "reels": REEL_DIR,
+        "clips": CLIPS_DIR,
+    }
+    target_dir = folder_map[request.folderType]
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
         if sys.platform == "darwin":

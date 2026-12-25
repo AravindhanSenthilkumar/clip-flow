@@ -71,6 +71,7 @@ interface LogoOption {
   url: string;
   isDefault: boolean;
   isBuiltin: boolean;
+  isHdr10?: boolean;
 }
 
 interface Clip {
@@ -141,10 +142,29 @@ interface InstagramReel {
   downloadUrl?: string;
 }
 
+interface QuickClip {
+  id: number;
+  start: number;
+  end: number;
+  segments: VideoSegment[];
+  previewTime: number;
+  state: 'waiting' | 'extracting' | 'extracted' | 'failed' | 'canceled';
+  progressId: string;
+  progressPercent: number;
+  progressStage: string;
+  renderedId?: string;
+  fileName?: string;
+  folder?: string;
+  fileSize?: number;
+  error?: string;
+}
+
 interface RenderedClip {
   id: string;
   fileName?: string;
   folder?: string;
+  filePath?: string;
+  fileSize?: number;
   downloadUrl?: string;
 }
 
@@ -201,10 +221,14 @@ export class App implements OnInit {
 
   source: Source | null = null;
   sourceMode: 'youtube' | 'local' = 'youtube';
+  quickWebmMode = false;
   youtubeUrl = '';
   rightsConfirmed = false;
   selectedFile: File | null = null;
   clips: Clip[] = [];
+  quickClips: QuickClip[] = [];
+  quickCompletedCount = 0;
+  quickExtractFolder = '';
   clipCount = 3;
   resizeMode: 'crop' | 'fit' = 'crop';
   currentTime = 0;
@@ -342,7 +366,7 @@ export class App implements OnInit {
     if (this.step !== 3 || this.cancelDialogOpen) {
       return;
     }
-    if (this.allUploadsComplete) {
+    if (this.quickWebmMode ? this.allQuickExtractsComplete : this.allUploadsComplete) {
       this.goToStep(1);
       return;
     }
@@ -364,10 +388,12 @@ export class App implements OnInit {
     try {
       const operationInProgress = this.busy;
       const progressIds = this.busy
-        ? [
-            ...this.clips.filter((clip) => clip.youtubeState !== 'uploaded').map((clip) => clip.progressId),
-            ...this.reels.filter((reel) => reel.state !== 'uploaded').map((reel) => reel.progressId),
-          ]
+        ? this.quickWebmMode
+          ? this.quickClips.filter((q) => q.state !== 'extracted').map((q) => q.progressId)
+          : [
+              ...this.clips.filter((clip) => clip.youtubeState !== 'uploaded').map((clip) => clip.progressId),
+              ...this.reels.filter((reel) => reel.state !== 'uploaded').map((reel) => reel.progressId),
+            ]
         : [];
       this.publishCancelled = operationInProgress;
       if (progressIds.length) {
@@ -379,8 +405,12 @@ export class App implements OnInit {
       this.cancelDialogOpen = false;
       this.showMessage(
         operationInProgress
-          ? 'Publishing canceled. An upload chunk already in progress may finish, but no further items will start.'
-          : 'Returned to Set your clips.',
+          ? this.quickWebmMode
+            ? 'Clip extraction canceled. No further clips will start.'
+            : 'Publishing canceled. An upload chunk already in progress may finish, but no further items will start.'
+          : this.quickWebmMode
+            ? 'Returned to clip selection.'
+            : 'Returned to Set your clips.',
         'info',
       );
     } catch (error) {
@@ -551,7 +581,7 @@ export class App implements OnInit {
       Date.now() - snapshot.savedAt < 15 * 60 * 1000;
   }
 
-  clipDuration(item: Clip | InstagramReel): number {
+  clipDuration(item: Clip | InstagramReel | QuickClip): number {
     if (!item.segments || item.segments.length === 0) {
       return Math.max(0, (item.end ?? 0) - (item.start ?? 0));
     }
@@ -1996,11 +2026,21 @@ export class App implements OnInit {
         this.clipCount = 1;
         this.clips = [this.createClip(1, 0, initialDuration)];
         this.reels = [this.createReel(1, 0, initialDuration)];
+        this.quickClips = [this.createQuickClip(1, 0, initialDuration)];
+        this.quickCompletedCount = 0;
+        this.quickExtractFolder = '';
         this.setStep(2);
         this.busy = false;
-        this.showMessage(`Ready to configure clips from ${source.name}.`, 'success');
+        this.showMessage(
+          this.quickWebmMode
+            ? `Ready to extract 4K WebM clips from ${source.name}.`
+            : `Ready to configure clips from ${source.name}.`,
+          'success',
+        );
         this.changeDetector.markForCheck();
-        this.assignNextSlots(this.clips);
+        if (!this.quickWebmMode) {
+          this.assignNextSlots(this.clips);
+        }
       },
       error: (error: HttpErrorResponse) => {
         this.busy = false;
@@ -2206,6 +2246,355 @@ export class App implements OnInit {
     this.changeDetector.markForCheck();
   }
 
+  onQuickWebmModeChange(enabled: boolean): void {
+    this.quickWebmMode = enabled;
+    if (enabled && this.source && this.quickClips.length === 0) {
+      const initialDuration = Math.min(30, this.source.duration);
+      this.quickClips = [this.createQuickClip(1, 0, initialDuration)];
+    }
+    this.changeDetector.markForCheck();
+  }
+
+  private createQuickClip(id: number, start: number = 0, end: number = 30, segments?: VideoSegment[]): QuickClip {
+    const duration = this.source?.duration ?? 30;
+    const s = Number(Math.max(0, start).toFixed(2));
+    const e = Number(Math.min(end, duration).toFixed(2));
+    const segs = segments && segments.length > 0
+      ? segments.map((seg) => ({ start: Number(seg.start.toFixed(2)), end: Number(seg.end.toFixed(2)) }))
+      : [{ start: s, end: e }];
+    return {
+      id,
+      start: segs[0].start,
+      end: segs[segs.length - 1].end,
+      segments: segs,
+      previewTime: segs[0].start,
+      state: 'waiting',
+      progressId: this.createProgressId(),
+      progressPercent: 0,
+      progressStage: 'Waiting',
+    };
+  }
+
+  private invalidateQuickClip(clip: QuickClip): void {
+    clip.renderedId = undefined;
+    clip.fileName = undefined;
+    clip.folder = undefined;
+    clip.fileSize = undefined;
+    clip.error = undefined;
+    clip.state = 'waiting';
+    clip.progressId = this.createProgressId();
+    clip.progressPercent = 0;
+    clip.progressStage = 'Waiting';
+  }
+
+  addQuickClip(): void {
+    if (this.quickClips.length >= 20) {
+      this.showMessage('You can add up to 20 clips per batch.', 'error');
+      return;
+    }
+    if (!this.source) {
+      return;
+    }
+    const duration = this.source.duration;
+    const newId = this.quickClips.length + 1;
+    let start = 0;
+    if (this.quickClips.length > 0) {
+      const last = this.quickClips[this.quickClips.length - 1];
+      if (last.end < duration) {
+        start = Number(last.end.toFixed(2));
+      }
+    }
+    const end = Number(Math.min(duration, start + 30).toFixed(2));
+    this.quickClips.push(this.createQuickClip(newId, start, end));
+    this.changeDetector.markForCheck();
+  }
+
+  deleteQuickClip(clip: QuickClip): void {
+    this.quickClips = this.quickClips
+      .filter((item) => item !== clip)
+      .map((item, index) => ({ ...item, id: index + 1 }));
+    this.changeDetector.markForCheck();
+  }
+
+  addSegmentToQuickClip(clip: QuickClip): void {
+    if (clip.segments.length >= 12) {
+      this.showMessage('You can add up to 12 cuts per clip.', 'error');
+      return;
+    }
+    const duration = this.source?.duration ?? 60;
+    const lastSeg = clip.segments[clip.segments.length - 1];
+    let start = lastSeg ? Math.min(duration, lastSeg.end) : 0;
+    let end = Math.min(duration, start + 10);
+    if (end <= start) {
+      start = Math.max(0, duration - 10);
+      end = duration;
+    }
+    clip.segments.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) });
+    clip.start = clip.segments[0].start;
+    clip.end = clip.segments[clip.segments.length - 1].end;
+    this.invalidateQuickClip(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  removeSegmentFromQuickClip(clip: QuickClip, index: number): void {
+    if (clip.segments.length <= 1) {
+      this.showMessage('A clip must have at least one cut.', 'error');
+      return;
+    }
+    clip.segments.splice(index, 1);
+    clip.start = clip.segments[0].start;
+    clip.end = clip.segments[clip.segments.length - 1].end;
+    this.invalidateQuickClip(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  updateQuickClipSegmentBoundary(
+    clip: QuickClip,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    event: Event,
+    video: HTMLVideoElement,
+  ): void {
+    const inputEl = event.target as HTMLInputElement;
+    const value = Number(inputEl.value);
+    const seg = clip.segments[segIndex];
+    if (!seg) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const updated = this.applySegmentBoundaryUpdate(seg, boundary, value, duration, true);
+    if (updated === null) {
+      return;
+    }
+    inputEl.value = String(updated);
+    clip.start = clip.segments[0].start;
+    clip.end = clip.segments[clip.segments.length - 1].end;
+    this.invalidateQuickClip(clip);
+    video.pause();
+    this.seekClipPreviewTo(clip, updated, video);
+    this.changeDetector.markForCheck();
+  }
+
+  updateQuickClipSegmentFromInput(
+    clip: QuickClip,
+    segIndex: number,
+    boundary: 'start' | 'end',
+    value: number | null | undefined,
+    video: HTMLVideoElement,
+  ): void {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return;
+    }
+    const seg = clip.segments[segIndex];
+    if (!seg) {
+      return;
+    }
+    const duration = this.source?.duration ?? 0;
+    const updated = this.applySegmentBoundaryUpdate(seg, boundary, Number(value), duration, false);
+    if (updated === null) {
+      return;
+    }
+    clip.start = clip.segments[0].start;
+    clip.end = clip.segments[clip.segments.length - 1].end;
+    this.invalidateQuickClip(clip);
+    video.pause();
+    this.seekClipPreviewTo(clip, updated, video);
+    this.changeDetector.markForCheck();
+  }
+
+  get quickAspectRatio(): AspectRatio {
+    if (this.source && this.source.height > this.source.width) {
+      return '9:16';
+    }
+    return '16:9';
+  }
+
+  quickClipRangeError(clip: QuickClip): string {
+    if (!this.source) {
+      return 'Choose a source video first.';
+    }
+    const duration = this.source.duration;
+    const segs = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const prefix = segs.length > 1 ? `Cut ${i + 1}: ` : '';
+      if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end)) {
+        return `${prefix}Enter valid numeric start and end times.`;
+      }
+      if (seg.start < 0) {
+        return `${prefix}Start time cannot be negative.`;
+      }
+      if (seg.end <= seg.start) {
+        return `${prefix}End time must be later than start time.`;
+      }
+      if (seg.end > duration) {
+        return `${prefix}End time cannot exceed source duration (${this.durationLabel}).`;
+      }
+    }
+    const total = this.clipDuration(clip);
+    if (total <= 0) {
+      return 'Total duration must be greater than 0.';
+    }
+    if (total > 43200) {
+      return `Total duration is ${total.toFixed(1)}s. Each clip can be up to 12 hours.`;
+    }
+    return '';
+  }
+
+  get canProceedQuickClips(): boolean {
+    if (this.busy || !this.source || this.quickClips.length === 0) {
+      return false;
+    }
+    return this.quickClips.every((clip) => this.quickClipRangeError(clip) === '');
+  }
+
+  get overallQuickProgressPercent(): number {
+    if (!this.quickClips.length) {
+      return 0;
+    }
+    const total = this.quickClips.reduce((sum, clip) => {
+      const pct = clip.state === 'extracted' || clip.state === 'failed' ? 100 : clip.progressPercent;
+      return sum + pct;
+    }, 0);
+    return Math.round(total / this.quickClips.length);
+  }
+
+  get allQuickExtractsComplete(): boolean {
+    return this.quickClips.length > 0 && this.quickClips.every((clip) => clip.state === 'extracted');
+  }
+
+  get hasFailedQuickClips(): boolean {
+    return this.quickClips.some((clip) => clip.state === 'failed' || clip.state === 'canceled');
+  }
+
+  formatFileSize(bytes?: number): string {
+    if (!bytes || bytes <= 0) {
+      return '';
+    }
+    if (bytes >= 1024 * 1024 * 1024) {
+      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+    if (bytes >= 1024 * 1024) {
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  async extractQuickClips(retryOnly = false): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    if (!this.source || !this.canProceedQuickClips) {
+      this.showMessage('Add at least one clip with valid start and end times before extracting.', 'error');
+      return;
+    }
+    this.busy = true;
+    this.publishCancelled = false;
+    this.publishDiscarded = false;
+    for (const clip of this.quickClips) {
+      if (clip.state !== 'extracted') {
+        clip.renderedId = undefined;
+        clip.fileName = undefined;
+        clip.folder = undefined;
+        clip.fileSize = undefined;
+        clip.error = undefined;
+        clip.state = 'waiting';
+        clip.progressId = this.createProgressId();
+        clip.progressPercent = 0;
+        clip.progressStage = 'Waiting';
+      }
+    }
+    this.quickCompletedCount = this.quickClips.filter((c) => c.state === 'extracted').length;
+    this.setStep(3);
+    this.publishNavigationGuard = true;
+    window.history.pushState({ clipflowPublish: true }, '', window.location.href);
+    this.clearMessage();
+    this.changeDetector.markForCheck();
+
+    let unexpectedFailure = '';
+    try {
+      for (const clip of this.quickClips) {
+        if (this.publishCancelled || clip.state === 'extracted') {
+          continue;
+        }
+        clip.state = 'extracting';
+        clip.error = undefined;
+        clip.progressStage = 'Extracting 4K WebM…';
+        clip.progressPercent = 0;
+        this.changeDetector.markForCheck();
+
+        const stopPolling = this.startProgressPolling(clip.progressId, (prog) => {
+          clip.progressPercent = prog.percent;
+          clip.progressStage = prog.stage;
+          this.changeDetector.markForCheck();
+        });
+
+        try {
+          const rendered = await firstValueFrom(
+            this.http.post<RenderedClip>('/api/shorts/render', {
+              sourceId: this.source.id,
+              progressId: clip.progressId,
+              start: clip.start,
+              end: clip.end,
+              segments: clip.segments,
+              resizeMode: 'crop',
+              aspectRatio: this.quickAspectRatio,
+              outputType: 'quick_clip',
+              clipNumber: clip.id,
+              logoMode: 'none',
+              subtitlesEnabled: false,
+            }),
+          );
+          if (!rendered || typeof rendered.id !== 'string') {
+            throw new Error(`Could not extract Clip ${clip.id}.`);
+          }
+          clip.renderedId = rendered.id;
+          clip.fileName = rendered.fileName || `Clip_${String(clip.id).padStart(2, '0')}.webm`;
+          clip.folder = rendered.folder || 'backend/data/clips';
+          clip.fileSize = rendered.fileSize;
+          this.quickExtractFolder = clip.folder;
+          clip.state = 'extracted';
+          clip.progressPercent = 100;
+          clip.progressStage = 'Extracted';
+          this.quickCompletedCount += 1;
+        } catch (error) {
+          if (this.publishCancelled) {
+            clip.state = 'canceled';
+            clip.progressStage = 'Canceled';
+            clip.error = undefined;
+            break;
+          }
+          clip.state = 'failed';
+          clip.progressPercent = 100;
+          clip.progressStage = 'Failed';
+          clip.error = this.errorText(error);
+        } finally {
+          stopPolling();
+          this.changeDetector.markForCheck();
+        }
+      }
+    } catch (error) {
+      unexpectedFailure = this.errorText(error);
+    } finally {
+      this.busy = false;
+      this.publishNavigationGuard = false;
+      this.publishDiscarded = false;
+      if (unexpectedFailure) {
+        this.showMessage(unexpectedFailure, 'error');
+      } else if (this.publishCancelled) {
+        this.showMessage('Extraction canceled.', 'info');
+      } else if (this.allQuickExtractsComplete) {
+        this.showMessage(
+          `Extracted all ${this.quickClips.length} 4K WebM clip(s) to ${this.quickExtractFolder || 'backend/data/clips'}.`,
+          'success',
+        );
+      } else if (this.hasFailedQuickClips) {
+        this.showMessage('Some clips could not be extracted. Check the errors below and retry.', 'error');
+      }
+      this.changeDetector.markForCheck();
+    }
+  }
+
   deleteReel(reel: InstagramReel): void {
     this.reels = this.reels
       .filter((item) => item !== reel)
@@ -2229,12 +2618,12 @@ export class App implements OnInit {
     this.currentTime = (event.target as HTMLVideoElement).currentTime;
   }
 
-  initializeClipPreview(clip: Clip, video: HTMLVideoElement): void {
+  initializeClipPreview(clip: Clip | QuickClip, video: HTMLVideoElement): void {
     const start = clip.segments?.[0]?.start ?? clip.start;
     this.seekClipPreviewTo(clip, start, video);
   }
 
-  private syncPreviewFrameLoop(item: Clip | InstagramReel, video: HTMLVideoElement): void {
+  private syncPreviewFrameLoop(item: Clip | InstagramReel | QuickClip, video: HTMLVideoElement): void {
     const tick = (): void => {
       if (video.paused || video.ended) {
         return;
@@ -2271,7 +2660,7 @@ export class App implements OnInit {
     requestAnimationFrame(tick);
   }
 
-  onClipPreviewPlay(clip: Clip, video: HTMLVideoElement): void {
+  onClipPreviewPlay(clip: Clip | QuickClip, video: HTMLVideoElement): void {
     const segments = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
     const isInAnySegment = segments.some((s) => video.currentTime >= s.start && video.currentTime < s.end);
     if (!isInAnySegment) {
@@ -2280,7 +2669,7 @@ export class App implements OnInit {
     this.syncPreviewFrameLoop(clip, video);
   }
 
-  updateClipPreviewTime(clip: Clip, event: Event, video: HTMLVideoElement): void {
+  updateClipPreviewTime(clip: Clip | QuickClip, event: Event, video: HTMLVideoElement): void {
     const segments = clip.segments && clip.segments.length > 0 ? clip.segments : [{ start: clip.start, end: clip.end }];
     const current = video.currentTime;
     clip.previewTime = current;
@@ -2307,7 +2696,7 @@ export class App implements OnInit {
     }
   }
 
-  private seekClipPreviewTo(clip: Clip, value: number, video: HTMLVideoElement): void {
+  private seekClipPreviewTo(clip: Clip | QuickClip, value: number, video: HTMLVideoElement): void {
     if (!Number.isFinite(value)) {
       return;
     }
@@ -3142,7 +3531,7 @@ export class App implements OnInit {
     }
   }
 
-  async openLocalFolder(folderType: 'shorts' | 'reels'): Promise<void> {
+  async openLocalFolder(folderType: 'shorts' | 'reels' | 'clips'): Promise<void> {
     try {
       await firstValueFrom(this.http.post('/api/export/open-folder', { folderType }));
     } catch (error) {

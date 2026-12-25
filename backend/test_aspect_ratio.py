@@ -322,6 +322,79 @@ class AspectRatioTests(unittest.TestCase):
         self.assertIn("-b:a 192k", cmd_joined)
         self.assertNotIn("-r 30", cmd_joined)
 
+    def test_render_quick_clip_4k_extracts_to_clips_dir_with_100pct_progress_and_allows_long_multi_cut(self) -> None:
+        source_4k = clipflow_app.VideoSource(
+            id="test-4k-quick-source",
+            path=self.source_path,
+            name="gameplay_master.webm",
+            duration=1200.0,
+            width=3840,
+            height=2160,
+            color_options=(),
+        )
+        clips_dir = self.root / "clips"
+        clips_dir.mkdir()
+        captured: dict[str, list[str]] = {}
+
+        def fake_ffmpeg(command: list[str], *_args: object) -> None:
+            captured["command"] = command
+            Path(command[-1]).write_bytes(b"rendered 4k quick clip")
+
+        request = clipflow_app.RenderRequest(
+            sourceId="test-4k-quick-source",
+            segments=[
+                clipflow_app.VideoSegment(start=10, end=160),
+                clipflow_app.VideoSegment(start=200, end=320),  # 270s total (>180s Short cap, allowed for quick_clip)
+            ],
+            resizeMode="crop",
+            aspectRatio="16:9",
+            outputType="quick_clip",
+            clipNumber=1,
+            logoMode="none",
+        )
+        with (
+            patch.dict(clipflow_app._sources, {"test-4k-quick-source": source_4k}, clear=True),
+            patch.dict(clipflow_app._rendered, {}, clear=True),
+            patch.object(clipflow_app, "ROOT", self.root),
+            patch.object(clipflow_app, "CLIPS_DIR", clips_dir),
+            patch.object(clipflow_app, "_ffmpeg_path", return_value="ffmpeg"),
+            patch.object(clipflow_app, "_has_audio_stream", return_value=True),
+            patch.object(clipflow_app, "_run_ffmpeg", side_effect=fake_ffmpeg) as mock_run,
+        ):
+            result = clipflow_app.render_short(request)
+            progress = clipflow_app.get_progress(request.progressId)
+
+            # Second extraction with same clipNumber avoids overwriting existing file
+            req_second = clipflow_app.RenderRequest(
+                sourceId="test-4k-quick-source",
+                segments=[clipflow_app.VideoSegment(start=0, end=15)],
+                resizeMode="crop",
+                aspectRatio="16:9",
+                outputType="quick_clip",
+                clipNumber=1,
+                logoMode="none",
+            )
+            result_second = clipflow_app.render_short(req_second)
+
+            with patch("backend.app.subprocess.Popen") as mock_popen:
+                open_resp = self.client.post("/api/export/open-folder", json={"folderType": "clips"})
+                self.assertEqual(open_resp.status_code, 200)
+                self.assertTrue(open_resp.json()["opened"])
+                mock_popen.assert_called_once()
+
+        self.assertEqual(mock_run.call_args_list[0].args[3], 100)  # 100% progress span
+        cmd_joined = " ".join(captured["command"])
+        self.assertIn("scale=3840:2160:", cmd_joined)
+        self.assertIn("-tile-columns 2", cmd_joined)
+        self.assertIn("-f webm", cmd_joined)
+        self.assertEqual(result["fileName"], "gameplay_master_Clip_01.webm")
+        self.assertEqual(result_second["fileName"], "gameplay_master_Clip_01 (2).webm")
+        self.assertTrue((clips_dir / "gameplay_master_Clip_01.webm").is_file())
+        self.assertTrue((clips_dir / "gameplay_master_Clip_01 (2).webm").is_file())
+        self.assertEqual(list(clips_dir.glob(".tmp_*.webm")), [])
+        self.assertEqual(progress["percent"], 100)
+        self.assertEqual(progress["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

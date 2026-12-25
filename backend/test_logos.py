@@ -190,6 +190,72 @@ class LogoTests(unittest.TestCase):
                 clipflow_app.render_short(req_missing)
             self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_hdr10_logo_conversion_discovery_and_10bit_vp9_render(self) -> None:
+        hdr_logo_path = self.project_logo_dir / "logo-2.png"
+        clipflow_app.convert_logo_to_hdr10(self.project_logo_dir / "logo.png", hdr_logo_path)
+        self.assertTrue(clipflow_app._is_hdr10_png(hdr_logo_path))
+
+        hdr_source = clipflow_app.VideoSource(
+            id="src-hdr-1",
+            path=self.source_path,
+            name="hdr_source.webm",
+            duration=60.0,
+            width=3840,
+            height=2160,
+            color_options=(
+                "-color_primaries", "bt2020",
+                "-color_trc", "smpte2084",
+                "-colorspace", "bt2020nc",
+                "-color_range", "tv",
+            ),
+        )
+        captured: dict[str, object] = {}
+
+        def fake_ffmpeg(command: list[str], *_args: object) -> None:
+            captured["command"] = command
+            Path(command[-1]).write_bytes(b"rendered hdr10")
+
+        with (
+            patch.dict(clipflow_app._sources, {"src-hdr-1": hdr_source}, clear=True),
+            patch.dict(clipflow_app._rendered, {}, clear=True),
+            patch.object(clipflow_app, "ROOT", self.backend_root),
+            patch.object(clipflow_app, "LOGO_DIR", self.logo_cache_dir),
+            patch.object(clipflow_app, "SUBTITLES_TMP_DIR", self.sub_tmp),
+            patch.object(clipflow_app, "OUTPUT_DIR", self.shorts_dir),
+            patch.object(clipflow_app, "_ffmpeg_path", return_value="ffmpeg"),
+            patch.object(clipflow_app, "_run_ffmpeg", side_effect=fake_ffmpeg),
+        ):
+            list_resp = self.client.get("/api/logos")
+            self.assertEqual(list_resp.status_code, 200)
+            logos_by_name = {item["name"]: item for item in list_resp.json()["logos"]}
+            self.assertIn("logo-2.png", logos_by_name)
+            self.assertTrue(logos_by_name["logo-2.png"]["isHdr10"])
+            self.assertFalse(logos_by_name["logo.png"]["isHdr10"])
+
+            # Formatted thumbnail converts HDR10 PQ to SDR 8-bit PNG without crashing
+            thumb_resp = self.client.get(logos_by_name["logo-2.png"]["url"])
+            self.assertEqual(thumb_resp.status_code, 200)
+            with Image.open(io.BytesIO(thumb_resp.content)) as thumb_img:
+                self.assertEqual(thumb_img.size, (160, 160))
+                self.assertEqual(thumb_img.mode, "RGBA")
+
+            hdr_logo_id = logos_by_name["logo-2.png"]["id"]
+            req = clipflow_app.RenderRequest(
+                sourceId="src-hdr-1",
+                start=0,
+                end=10,
+                aspectRatio="16:9",
+                logoMode="custom",
+                logoId=hdr_logo_id,
+            )
+            clipflow_app.render_short(req)
+            cmd_joined = " ".join(captured["command"])
+            self.assertIn("out_color_matrix=bt2020:out_range=tv,format=yuva420p10le", cmd_joined)
+            self.assertIn("overlay=80:80:format=yuv420p10", cmd_joined)
+            self.assertIn("-profile:v 2", cmd_joined)
+            self.assertIn("-pix_fmt yuv420p10le", cmd_joined)
+            self.assertIn(str(hdr_logo_path), cmd_joined)
+
 
 if __name__ == "__main__":
     unittest.main()
