@@ -322,40 +322,50 @@ class AspectRatioTests(unittest.TestCase):
         self.assertIn("-b:a 192k", cmd_joined)
         self.assertNotIn("-r 30", cmd_joined)
 
-    def test_render_quick_clip_4k_extracts_to_clips_dir_with_100pct_progress_and_allows_long_multi_cut(self) -> None:
-        source_4k = clipflow_app.VideoSource(
-            id="test-4k-quick-source",
+    def test_render_quick_clip_9_16_4k_2160x3840_extracts_to_clips_dir_with_logo_and_progress(self) -> None:
+        source_1080p = clipflow_app.VideoSource(
+            id="test-1080p-quick-source",
             path=self.source_path,
             name="gameplay_master.webm",
             duration=1200.0,
-            width=3840,
-            height=2160,
+            width=1920,
+            height=1088,
             color_options=(),
         )
         clips_dir = self.root / "clips"
         clips_dir.mkdir()
+        from PIL import Image
+
+        logo_dir = self.root / "logo"
+        logo_dir.mkdir(exist_ok=True)
+        Image.new("RGBA", (64, 64), (201, 239, 116, 255)).save(logo_dir / "logo.png", format="PNG")
+        sub_tmp = self.root / "sub_tmp"
+        sub_tmp.mkdir(exist_ok=True)
         captured: dict[str, list[str]] = {}
 
         def fake_ffmpeg(command: list[str], *_args: object) -> None:
             captured["command"] = command
-            Path(command[-1]).write_bytes(b"rendered 4k quick clip")
+            Path(command[-1]).write_bytes(b"rendered 9:16 4k quick clip")
 
         request = clipflow_app.RenderRequest(
-            sourceId="test-4k-quick-source",
+            sourceId="test-1080p-quick-source",
             segments=[
                 clipflow_app.VideoSegment(start=10, end=160),
                 clipflow_app.VideoSegment(start=200, end=320),  # 270s total (>180s Short cap, allowed for quick_clip)
             ],
             resizeMode="crop",
-            aspectRatio="16:9",
+            aspectRatio="9:16",
             outputType="quick_clip",
             clipNumber=1,
-            logoMode="none",
+            logoMode="custom",
+            logoId="default-logo",
         )
         with (
-            patch.dict(clipflow_app._sources, {"test-4k-quick-source": source_4k}, clear=True),
+            patch.dict(clipflow_app._sources, {"test-1080p-quick-source": source_1080p}, clear=True),
             patch.dict(clipflow_app._rendered, {}, clear=True),
             patch.object(clipflow_app, "ROOT", self.root),
+            patch.object(clipflow_app, "_project_logo_dir", return_value=logo_dir),
+            patch.object(clipflow_app, "SUBTITLES_TMP_DIR", sub_tmp),
             patch.object(clipflow_app, "CLIPS_DIR", clips_dir),
             patch.object(clipflow_app, "_ffmpeg_path", return_value="ffmpeg"),
             patch.object(clipflow_app, "_has_audio_stream", return_value=True),
@@ -366,13 +376,14 @@ class AspectRatioTests(unittest.TestCase):
 
             # Second extraction with same clipNumber avoids overwriting existing file
             req_second = clipflow_app.RenderRequest(
-                sourceId="test-4k-quick-source",
+                sourceId="test-1080p-quick-source",
                 segments=[clipflow_app.VideoSegment(start=0, end=15)],
                 resizeMode="crop",
-                aspectRatio="16:9",
+                aspectRatio="9:16",
                 outputType="quick_clip",
                 clipNumber=1,
-                logoMode="none",
+                logoMode="custom",
+                logoId="default-logo",
             )
             result_second = clipflow_app.render_short(req_second)
 
@@ -384,7 +395,11 @@ class AspectRatioTests(unittest.TestCase):
 
         self.assertEqual(mock_run.call_args_list[0].args[3], 100)  # 100% progress span
         cmd_joined = " ".join(captured["command"])
-        self.assertIn("scale=3840:2160:", cmd_joined)
+        self.assertIn("-c:v libvpx-vp9", cmd_joined)
+        self.assertIn("-c:a libopus", cmd_joined)
+        self.assertIn("scale=2160:3840:", cmd_joined)
+        self.assertIn("scale=240:-1", cmd_joined)
+        self.assertIn("overlay=80:80", cmd_joined)
         self.assertIn("-tile-columns 2", cmd_joined)
         self.assertIn("-f webm", cmd_joined)
         self.assertEqual(result["fileName"], "gameplay_master_Clip_01.webm")

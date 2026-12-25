@@ -147,6 +147,7 @@ interface QuickClip {
   start: number;
   end: number;
   segments: VideoSegment[];
+  logoId: string;
   previewTime: number;
   state: 'waiting' | 'extracting' | 'extracted' | 'failed' | 'canceled';
   progressId: string;
@@ -722,8 +723,11 @@ export class App implements OnInit {
     this.changeDetector.markForCheck();
   }
 
-  targetResolutionLabel(aspectRatio: AspectRatio, isInstagramReel = false): string {
+  targetResolutionLabel(aspectRatio: AspectRatio, isInstagramReel = false, force4k = false): string {
     const isLandscape = aspectRatio === '16:9';
+    if (!isInstagramReel && force4k) {
+      return isLandscape ? '4K · 3840×2160' : '4K · 2160×3840';
+    }
     const w = this.source?.width ?? 0;
     const h = this.source?.height ?? 0;
     const longEdge = Math.max(w, h);
@@ -1105,6 +1109,11 @@ export class App implements OnInit {
             reel.logoId = this.defaultLogoId;
           }
         }
+        for (const qclip of this.quickClips) {
+          if (qclip.logoId !== 'none' && !validIds.has(qclip.logoId)) {
+            qclip.logoId = this.defaultLogoId;
+          }
+        }
         if (notify) {
           this.showMessage(`Loaded ${list.length} logo(s) from the logo/ folder.`, 'info');
         }
@@ -1118,7 +1127,7 @@ export class App implements OnInit {
     });
   }
 
-  selectedLogoUrl(item: Clip | InstagramReel): string | null {
+  selectedLogoUrl(item: Clip | InstagramReel | QuickClip): string | null {
     if (!item.logoId || item.logoId === 'none') {
       return null;
     }
@@ -1126,7 +1135,7 @@ export class App implements OnInit {
     return found ? found.url : null;
   }
 
-  selectedLogoName(item: Clip | InstagramReel): string {
+  selectedLogoName(item: Clip | InstagramReel | QuickClip): string {
     if (!item.logoId || item.logoId === 'none') {
       return '';
     }
@@ -1152,7 +1161,16 @@ export class App implements OnInit {
     this.changeDetector.markForCheck();
   }
 
-  async onLogoFileSelected(event: Event, targetItem: Clip | InstagramReel): Promise<void> {
+  setQuickClipLogo(clip: QuickClip, logoId: string): void {
+    if (clip.logoId === logoId) {
+      return;
+    }
+    clip.logoId = logoId;
+    this.invalidateQuickClip(clip);
+    this.changeDetector.markForCheck();
+  }
+
+  async onLogoFileSelected(event: Event, targetItem: Clip | InstagramReel | QuickClip): Promise<void> {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0] ?? null;
     input.value = '';
@@ -1186,8 +1204,10 @@ export class App implements OnInit {
       this.availableLogos = [uploaded, ...this.availableLogos.filter((l) => l.id !== uploaded.id)];
       if ('youtubeState' in targetItem) {
         this.setClipLogo(targetItem, uploaded.id);
-      } else {
+      } else if ('caption' in targetItem) {
         this.setReelLogo(targetItem, uploaded.id);
+      } else {
+        this.setQuickClipLogo(targetItem, uploaded.id);
       }
       this.showMessage(`Uploaded and selected logo "${uploaded.name}".`, 'success');
     } catch (error) {
@@ -1215,6 +1235,11 @@ export class App implements OnInit {
       for (const reel of this.reels) {
         if (reel.logoId === logo.id) {
           this.setReelLogo(reel, fallbackId);
+        }
+      }
+      for (const qclip of this.quickClips) {
+        if (qclip.logoId === logo.id) {
+          this.setQuickClipLogo(qclip, fallbackId);
         }
       }
       this.showMessage(`Removed custom logo "${logo.name}".`, 'info');
@@ -2267,6 +2292,7 @@ export class App implements OnInit {
       start: segs[0].start,
       end: segs[segs.length - 1].end,
       segments: segs,
+      logoId: this.defaultLogoId,
       previewTime: segs[0].start,
       state: 'waiting',
       progressId: this.createProgressId(),
@@ -2403,10 +2429,7 @@ export class App implements OnInit {
   }
 
   get quickAspectRatio(): AspectRatio {
-    if (this.source && this.source.height > this.source.width) {
-      return '9:16';
-    }
-    return '16:9';
+    return '9:16';
   }
 
   quickClipRangeError(clip: QuickClip): string {
@@ -2519,7 +2542,7 @@ export class App implements OnInit {
         }
         clip.state = 'extracting';
         clip.error = undefined;
-        clip.progressStage = 'Extracting 4K WebM…';
+        clip.progressStage = 'Extracting 9:16 WebM…';
         clip.progressPercent = 0;
         this.changeDetector.markForCheck();
 
@@ -2538,10 +2561,11 @@ export class App implements OnInit {
               end: clip.end,
               segments: clip.segments,
               resizeMode: 'crop',
-              aspectRatio: this.quickAspectRatio,
+              aspectRatio: '9:16',
               outputType: 'quick_clip',
               clipNumber: clip.id,
-              logoMode: 'none',
+              logoMode: clip.logoId === 'none' ? 'none' : 'custom',
+              logoId: clip.logoId === 'none' ? null : clip.logoId,
               subtitlesEnabled: false,
             }),
           );
@@ -2585,7 +2609,7 @@ export class App implements OnInit {
         this.showMessage('Extraction canceled.', 'info');
       } else if (this.allQuickExtractsComplete) {
         this.showMessage(
-          `Extracted all ${this.quickClips.length} 4K WebM clip(s) to ${this.quickExtractFolder || 'backend/data/clips'}.`,
+          `Extracted all ${this.quickClips.length} 9:16 4K WebM clip(s) (2160×3840) to ${this.quickExtractFolder || 'backend/data/clips'}.`,
           'success',
         );
       } else if (this.hasFailedQuickClips) {

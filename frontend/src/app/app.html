@@ -115,7 +115,7 @@
 
           <label class="checkbox-row quick-mode-checkbox">
             <input type="checkbox" [ngModel]="quickWebmMode" (ngModelChange)="onQuickWebmModeChange($event)" />
-            <span><strong>Quick webm clips</strong> — select clips with N cuts and extract 4K WebM files directly to <code>backend/data/clips</code></span>
+            <span><strong>Quick webm clips</strong> — select clips with N cuts and extract 9:16 4K (2160×3840) WebM files with logo directly to <code>backend/data/clips</code></span>
           </label>
 
           <div class="source-card-footer">
@@ -139,7 +139,7 @@
           <div>
             <div class="eyebrow"><span class="eyebrow-line"></span> STEP 02 / QUICK WEBM CLIPS</div>
             <h1>Select your <span class="accent-text">clips.</span></h1>
-            <p class="page-intro">Preview the video, pick start and end times with N cuts per clip, then extract in 4K WebM quality.</p>
+            <p class="page-intro">Preview the video, pick start and end times with N cuts per clip, then extract 9:16 ({{ targetResolutionLabel('9:16', false, true) }}) WebM clips with your top-left logo.</p>
           </div>
           <div class="heading-actions">
             <button class="button button-quiet" (click)="goToStep(1)">← Change video</button>
@@ -150,8 +150,8 @@
           <div class="container-block-heading">
             <div>
               <span class="section-kicker">01 / CLIPS</span>
-              <h2>Quick WebM Clips</h2>
-              <p>Preview each clip and adjust start/end times or add multiple cuts. Extracted files go to <code>backend/data/clips</code>.</p>
+              <h2>Quick WebM Clips · 9:16 ({{ targetResolutionLabel('9:16', false, true) }})</h2>
+              <p>Preview each clip, choose your top-left corner logo, and adjust start/end times or add multiple cuts. Extracted files go to <code>backend/data/clips</code>.</p>
             </div>
             <span class="clips-count">{{ quickClips.length }} / 20 CLIPS</span>
           </div>
@@ -162,7 +162,7 @@
               <div class="clip-card-header">
                 <div class="clip-card-title-wrap">
                   <span class="section-kicker">CLIP {{ clip.id.toString().padStart(2, '0') }}</span>
-                  <span class="aspect-ratio-chip is-landscape">{{ quickAspectRatio }} · {{ targetResolutionLabel(quickAspectRatio) }}</span>
+                  <span class="aspect-ratio-chip">9:16 · {{ targetResolutionLabel('9:16', false, true) }}</span>
                   <span class="clip-timing-badge pending-badge">{{ formatSegmentsLabel(clip.segments) }}</span>
                 </div>
                 <button class="button button-quiet card-delete-button" [attr.aria-label]="'Delete Clip ' + clip.id"
@@ -179,6 +179,57 @@
                     (timeupdate)="updateClipPreviewTime(clip, $event, quickVideo)"
                     [attr.aria-label]="'Preview source video for Clip ' + clip.id">
                   </video>
+                  @if (selectedLogoUrl(clip); as logoUrl) {
+                  <img class="live-logo-overlay timing-logo-overlay" [src]="logoUrl" alt="" />
+                  }
+                </div>
+
+                <!-- Top-Left Logo Selector & Upload -->
+                <div class="logo-selector-bar">
+                  <div class="logo-selector-header">
+                    <div class="subtitle-toggle-copy">
+                      <span class="aspect-selector-label">TOP-LEFT LOGO (logo/ FOLDER)</span>
+                      <small>{{ clip.logoId === 'none' ? 'No logo overlay' : 'Attached: ' + selectedLogoName(clip) + ' (9:16 top-left corner)' }}</small>
+                    </div>
+                    <div class="logo-header-actions">
+                      <button type="button" class="button button-quiet logo-refresh-btn" (click)="refreshLogos(true)"
+                        title="Rescan project logo/ folder for newly added photos">
+                        ↻ Refresh
+                      </button>
+                      <label class="button button-outline logo-upload-btn" [class.is-disabled]="logoUploading"
+                        [for]="'quick-logo-upload-' + clip.id">
+                        {{ logoUploading ? 'Uploading…' : '+ Upload Logo' }}
+                        <input [id]="'quick-logo-upload-' + clip.id" type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" [disabled]="logoUploading"
+                          (change)="onLogoFileSelected($event, clip)" />
+                      </label>
+                    </div>
+                  </div>
+                  <div class="logo-options-row" role="radiogroup" [attr.aria-label]="'Select logo for clip ' + clip.id">
+                    <button type="button" class="logo-option-pill" role="radio"
+                      [class.selected]="clip.logoId === 'none'"
+                      [attr.aria-checked]="clip.logoId === 'none'"
+                      (click)="setQuickClipLogo(clip, 'none')">
+                      <span class="logo-none-icon" aria-hidden="true">∅</span>
+                      <span>No Logo</span>
+                    </button>
+                    @for (logo of availableLogos; track logo.id) {
+                    <div class="logo-option-wrap">
+                      <button type="button" class="logo-option-pill" role="radio"
+                        [class.selected]="clip.logoId === logo.id"
+                        [attr.aria-checked]="clip.logoId === logo.id"
+                        (click)="setQuickClipLogo(clip, logo.id)"
+                        [title]="logo.isHdr10 ? logo.name + ' (10-bit HDR10 PQ)' : logo.name">
+                        <img class="logo-thumb" [src]="logo.url" [alt]="logo.name" />
+                        <span class="logo-option-name">{{ logo.name }}@if (logo.isHdr10) { · HDR10 }</span>
+                      </button>
+                      @if (!logo.isBuiltin) {
+                      <button type="button" class="logo-delete-btn" (click)="deleteCustomLogo(logo, $event)"
+                        [attr.aria-label]="'Delete custom logo ' + logo.name" title="Remove uploaded logo">✕</button>
+                      }
+                    </div>
+                    }
+                  </div>
                 </div>
 
                 <div class="timing-cuts-container">
@@ -1185,9 +1236,9 @@
       @if (quickWebmMode) {
       <section class="page-section publish-page">
         <div class="eyebrow"><span class="eyebrow-line"></span> STEP 03 / EXTRACT CLIPS</div>
-        <h1>{{ allQuickExtractsComplete ? 'Your 4K WebM clips are' : 'Extracting your' }}<br /><span class="accent-text">{{
-            allQuickExtractsComplete ? 'ready.' : '4K WebM clips.' }}</span></h1>
-        <p class="page-intro">{{ busy ? 'Extracting selected cuts in 4K WebM format to your local clips folder. Keep this page open.' : 'Extraction status for your local 4K WebM clips.' }}</p>
+        <h1>{{ allQuickExtractsComplete ? 'Your 9:16 4K WebM clips are' : 'Extracting your' }}<br /><span class="accent-text">{{
+            allQuickExtractsComplete ? 'ready.' : '9:16 4K WebM clips.' }}</span></h1>
+        <p class="page-intro">{{ busy ? 'Extracting selected cuts as 9:16 (' + targetResolutionLabel('9:16', false, true) + ') WebM clips with top-left logo to your local clips folder. Keep this page open.' : 'Extraction status for your local 9:16 (' + targetResolutionLabel('9:16', false, true) + ') WebM clips.' }}</p>
 
         <div class="quick-extract-folder-bar">
           <div>
@@ -1211,7 +1262,7 @@
             <div class="publish-index">{{ clip.id.toString().padStart(2, '0') }}</div>
             <div class="publish-item-copy">
               <strong>Clip {{ clip.id }}@if (clip.fileName) { · {{ clip.fileName }} }</strong>
-              <span>{{ quickAspectRatio }} · {{ targetResolutionLabel(quickAspectRatio) }} · {{ formatSegmentsLabel(clip.segments) }}@if (clip.fileSize) { · {{ formatFileSize(clip.fileSize) }} }</span>
+              <span>9:16 · {{ targetResolutionLabel('9:16', false, true) }} · {{ formatSegmentsLabel(clip.segments) }}@if (clip.logoId !== 'none') { · Logo: {{ selectedLogoName(clip) }} }@if (clip.fileSize) { · {{ formatFileSize(clip.fileSize) }} }</span>
               @if (clip.error) {
               <p class="upload-error">{{ clip.error }}</p>
               }

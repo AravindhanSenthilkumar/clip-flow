@@ -1790,15 +1790,18 @@ def _target_render_dimensions(
     source_height: int,
     is_landscape: bool,
     is_instagram_reel: bool,
+    force_4k: bool = False,
 ) -> tuple[int, int]:
     """
     Preserve high-resolution 4K/1440p quality matching the source video's resolution tier
     for the requested 16:9 or 9:16 aspect ratio.
-    Instagram Reels Graph API enforces <=1080p dimensions, while YouTube & local exports
-    preserve native 4K (3840x2160 or 2160x3840).
+    Instagram Reels Graph API enforces <=1080p dimensions; quick_clip always outputs
+    full 4K (2160x3840 or 3840x2160) so YouTube detects uploads as 4K regardless of source tier.
     """
     if is_instagram_reel:
         return (1920, 1080) if is_landscape else (1080, 1920)
+    if force_4k:
+        return (3840, 2160) if is_landscape else (2160, 3840)
 
     max_dim = max(source_width, source_height)
     min_dim = min(source_width, source_height)
@@ -1876,6 +1879,7 @@ def render_short(request: RenderRequest) -> dict[str, Any]:
         source.height,
         is_landscape,
         is_instagram_reel,
+        force_4k=is_quick_clip,
     )
     res_scale = max(1.0, min(target_width, target_height) / 1080.0)
     # 16:9 landscape uses 48px at 1080p (96px at 4K); 9:16 uses 120px at 1080p (240px at 4K).
