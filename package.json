@@ -1,0 +1,69 @@
+{
+  "name": "clipflow-mac",
+  "productName": "Clipflow",
+  "version": "1.0.0",
+  "description": "macOS Electron desktop app to turn long-form videos into 4K/HDR10 YouTube Shorts, Instagram Reels, and Quick WebM Clips with AI metadata and captions.",
+  "main": "src/main/main.js",
+  "author": "Aravindhan",
+  "license": "Private",
+  "scripts": {
+    "start": "env -u ELECTRON_RUN_AS_NODE electron .",
+    "dev": "env -u ELECTRON_RUN_AS_NODE electron . --dev",
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/main/main.js && node --check src/main/config.js && node --check src/main/tools.js && node --check src/main/imaging.js && node --check src/main/media.js && node --check src/main/subtitles.js && node --check src/main/gemini.js && node --check src/main/youtube.js && node --check src/main/instagram.js && node --check src/main/localExport.js && node --check src/preload/preload.js && node --check src/renderer/app.js",
+    "verify": "npm run check && npm test",
+    "pack:mac": "electron-builder --mac --dir",
+    "dist:mac": "electron-builder --mac dmg zip"
+  },
+  "build": {
+    "appId": "com.aravindhan.clipflow",
+    "productName": "Clipflow",
+    "copyright": "Copyright © 2026 Clipflow",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "logo",
+        "to": "logo"
+      },
+      {
+        "from": "key",
+        "to": "key"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "build/icon.icns",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "darkModeSupport": true,
+      "hardenedRuntime": false,
+      "identity": null
+    },
+    "dmg": {
+      "title": "Clipflow ${version}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}

@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: clipflow-media:; media-src 'self' clipflow-media: blob:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none';"
+  >
+  <title>Clipflow</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-drag-spacer" aria-hidden="true"></div>
+      <div class="brand">
+        <span class="brand-mark">C</span>
+        <span>clipflow<span class="brand-dot">.</span></span>
+      </div>
+
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="step-nav" aria-label="Workflow steps">
+        <button id="nav-step-1" type="button" class="step-link active">
+          <span class="step-number">01</span><span>Choose a video</span>
+        </button>
+        <button id="nav-step-2" type="button" class="step-link" disabled>
+          <span class="step-number">02</span><span>Set your clips</span>
+        </button>
+        <div id="nav-step-3" class="step-link" hidden>
+          <span class="step-number">03</span><span id="nav-step-3-label">Publish</span>
+        </div>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="account-status">
+          <span id="yt-dot" class="status-dot"></span>
+          <div>
+            <strong id="yt-status-title">YouTube not connected</strong>
+            <span id="yt-status-sub">Connect before publishing</span>
+          </div>
+        </div>
+        <div class="account-status">
+          <span id="ig-dot" class="status-dot"></span>
+          <div>
+            <strong id="ig-status-title">Instagram not connected</strong>
+            <span id="ig-status-sub">Check account credentials</span>
+          </div>
+        </div>
+        <button id="btn-sidebar-youtube" type="button" class="button button-outline connect-button">
+          Connect account
+        </button>
+        <p class="sidebar-footnote">Native macOS Desktop Studio.</p>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div id="topbar-breadcrumb" class="breadcrumb">Studio <span>/</span> New project</div>
+        <div class="topbar-right">
+          <span id="tools-chip" class="status-chip">Checking FFmpeg…</span>
+          <span class="secure-label"><span class="lock-icon">●</span> Processed locally on your Mac</span>
+          <span id="source-pill" class="source-pill" hidden>
+            <span class="status-dot connected"></span>
+            <span id="source-pill-name"></span>
+          </span>
+        </div>
+      </header>
+
+      <div id="content-wrap" class="content-wrap">
+        <div id="tools-banner" class="notice notice-error" role="alert" hidden>
+          <span>!</span>
+          <div id="tools-banner-text"></div>
+        </div>
+
+        <div id="notice-banner" class="notice" role="status" aria-live="polite" hidden>
+          <span id="notice-icon">i</span>
+          <div id="notice-text"></div>
+        </div>
+
+        <!-- STEP 1: CHOOSE VIDEO SOURCE -->
+        <section id="view-step-1" class="page-section source-page">
+          <div class="eyebrow"><span class="eyebrow-line"></span> SHORTS WORKSPACE</div>
+          <h1>Make the moments<br>people <span class="accent-text">remember.</span></h1>
+          <p class="page-intro">Turn a long-form video into ready-to-publish YouTube Shorts, Instagram Reels, or 4K WebM clips.</p>
+
+          <div class="source-card">
+            <div class="source-card-heading">
+              <div>
+                <span class="section-kicker">01 / SOURCE</span>
+                <h2>Start with your video</h2>
+                <p>Use a local video file on your Mac or a YouTube video you’re authorized to reuse.</p>
+              </div>
+              <div class="source-icon">▶</div>
+            </div>
+
+            <div class="source-tabs" role="tablist" aria-label="Video source">
+              <button id="tab-source-youtube" type="button" class="selected">YouTube link</button>
+              <button id="tab-source-local" type="button">Local video</button>
+            </div>
+
+            <div id="panel-source-youtube">
+              <label class="field-label" for="input-youtube-url">YouTube video URL</label>
+              <div class="input-with-icon">
+                <span>↗</span>
+                <input id="input-youtube-url" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="url">
+              </div>
+              <label class="checkbox-row">
+                <input id="chk-rights" type="checkbox">
+                <span>I own this video or have permission to download, edit, and publish it.</span>
+              </label>
+              <p class="helper-text">Downloads use local yt-dlp without browser cookies and cache by video ID for instant reuse.</p>
+            </div>
+
+            <div id="panel-source-local" hidden>
+              <label class="field-label">Choose a video from your Mac</label>
+              <div id="local-dropzone" class="file-drop" role="button" tabindex="0">
+                <span class="upload-icon">↑</span>
+                <strong id="local-file-label">Drop a video here or click to browse Finder</strong>
+                <span>MP4, MOV, MKV, WebM or AVI · Reads directly with zero copying</span>
+              </div>
+            </div>
+
+            <label class="checkbox-row quick-mode-checkbox">
+              <input id="chk-quick-webm" type="checkbox">
+              <span><strong>Quick webm clips</strong> — select clips with N cuts and extract 9:16 4K (2160×3840) WebM files with logo directly to your clips folder</span>
+            </label>
+
+            <div class="source-card-footer">
+              <span class="privacy-note"><span class="shield-icon">✓</span> Zero Python or local server — runs natively in Clipflow</span>
+              <button id="btn-continue-source" type="button" class="button button-primary" disabled>
+                Continue <span>→</span>
+              </button>
+            </div>
+          </div>
+
+          <p class="disclaimer">Only use content you own or have permission to reuse. Uploads are subject to YouTube and Instagram policies.</p>
+        </section>
+
+        <!-- STEP 2A: QUICK WEBM CLIPS -->
+        <section id="view-step-2-quick" class="page-section" hidden>
+          <div class="page-heading-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span> STEP 02 / QUICK WEBM CLIPS</div>
+              <h1>Select your <span class="accent-text">clips.</span></h1>
+              <p class="page-intro">Preview the video, pick start and end times with N cuts per clip, then extract 9:16 (2160×3840) 4K WebM clips with your top-left logo.</p>
+            </div>
+            <div class="heading-actions">
+              <button id="btn-quick-change-video" type="button" class="button button-quiet">← Change video</button>
+            </div>
+          </div>
+
+          <section class="clips-container-block">
+            <div class="container-block-heading">
+              <div>
+                <span class="section-kicker">01 / CLIPS</span>
+                <h2>Quick WebM Clips · 9:16 (2160×3840 · VP9 + Opus)</h2>
+                <p>Preview each clip, choose your top-left corner logo, and adjust start/end times or add multiple cuts.</p>
+              </div>
+              <span id="quick-count-label" class="clips-count">1 / 20 CLIPS</span>
+            </div>
+
+            <div id="quick-clips-stack" class="cards-stack"></div>
+
+            <div class="container-action-row">
+              <button id="btn-add-quick-clip" type="button" class="button button-outline">+ Add clip</button>
+              <span id="quick-footer-count">1 / 20 Clips</span>
+            </div>
+          </section>
+
+          <div class="page-actions unified-page-actions">
+            <button id="btn-quick-back-1" type="button" class="button button-quiet">← Change video</button>
+            <button id="btn-extract-quick" type="button" class="button button-primary publish-main-btn">
+              Next <span>→</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- STEP 2B: SHORTS & REELS CLIPS -->
+        <section id="view-step-2-studio" class="page-section" hidden>
+          <div class="page-heading-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span> STEP 02 / CLIPS &amp; DETAILS</div>
+              <h1>Set your <span class="accent-text">moments.</span></h1>
+              <p class="page-intro">Select the timing range for each clip, generate details, and get ready to publish or save locally.</p>
+            </div>
+            <div class="heading-actions">
+              <button id="btn-generate-all-top" type="button" class="button button-primary generate-all-btn" hidden>
+                ✦ Generate all
+              </button>
+              <button id="btn-studio-change-video" type="button" class="button button-quiet">← Change video</button>
+            </div>
+          </div>
+
+          <section class="clips-container-block">
+            <div class="container-block-heading">
+              <div>
+                <span class="section-kicker">01 / YOUTUBE SHORTS</span>
+                <h2>YouTube Shorts</h2>
+                <p>Add up to 20 Shorts or 16:9 Videos. Adjust start/end times and sliders, then click Generate.</p>
+              </div>
+              <span id="shorts-count-label" class="clips-count">1 / 20 SHORTS</span>
+            </div>
+
+            <div id="sync-banner" class="channel-sync-banner" hidden>
+              <div class="banner-content">
+                <strong>🔄 YouTube Live Channel Sync</strong>
+                <span>Reconnect once to grant channel view access for detecting scheduled Shorts directly from YouTube.</span>
+              </div>
+              <button id="btn-sync-reconnect" type="button" class="button button-outline sync-banner-btn">
+                🔄 Connect for Live Sync
+              </button>
+            </div>
+
+            <div id="shorts-stack" class="cards-stack"></div>
+
+            <div class="container-action-row">
+              <button id="btn-add-short" type="button" class="button button-outline">+ Add YouTube Short</button>
+              <span id="shorts-footer-count">1 / 20 Shorts</span>
+            </div>
+          </section>
+
+          <section class="clips-container-block instagram-block">
+            <div class="container-block-heading">
+              <div>
+                <span class="section-kicker">02 / INSTAGRAM REELS</span>
+                <h2>Instagram Reels</h2>
+                <p>Add up to 20 Reels (3s to 15min), click Generate, and configure caption &amp; feed sharing.</p>
+              </div>
+              <div class="container-heading-actions">
+                <button id="btn-generate-reels-subset" type="button" class="button button-outline generate-subset-btn" hidden>
+                  ✦ Generate all reels
+                </button>
+                <span id="reels-count-label" class="instagram-badge">0 / 20 REELS</span>
+              </div>
+            </div>
+
+            <div id="instagram-callout" class="setup-callout" hidden></div>
+
+            <div id="reels-stack" class="cards-stack"></div>
+
+            <div class="container-action-row">
+              <button id="btn-add-reel" type="button" class="button button-outline">+ Add Instagram Reel</button>
+              <span id="reels-footer-count">0 / 20 Reels</span>
+            </div>
+          </section>
+
+          <div class="page-actions unified-page-actions">
+            <div class="bottom-left-actions">
+              <button id="btn-studio-back-1" type="button" class="button button-quiet">← Change video</button>
+              <button id="btn-generate-all-bottom" type="button" class="button button-outline" hidden>
+                ✦ Generate all
+              </button>
+            </div>
+            <div class="publish-actions">
+              <button id="btn-save-local-step2" type="button" class="button button-outline save-local-btn" disabled>
+                💾 Save locally (no upload)
+              </button>
+              <button id="btn-connect-youtube-step2" type="button" class="button button-outline" hidden>
+                Connect YouTube
+              </button>
+              <div class="publish-btn-wrap">
+                <button id="btn-publish-main" type="button" class="button button-primary publish-main-btn" disabled>
+                  Upload YouTube Shorts <span>→</span>
+                </button>
+                <span id="publish-disabled-hint" class="publish-disabled-hint" hidden></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="youtube-setup-callout" class="setup-callout" hidden></div>
+        </section>
+
+        <!-- STEP 3A: QUICK WEBM EXTRACTION -->
+        <section id="view-step-3-quick" class="page-section publish-page" hidden>
+          <div class="eyebrow"><span class="eyebrow-line"></span> STEP 03 / EXTRACT CLIPS</div>
+          <h1 id="quick-step3-title">Extracting your<br><span class="accent-text">9:16 4K WebM clips.</span></h1>
+          <p id="quick-step3-intro" class="page-intro">Extracting selected cuts as 9:16 (2160×3840) WebM clips with top-left logo to your local clips folder.</p>
+
+          <div class="quick-extract-folder-bar">
+            <div>
+              <span class="section-kicker">LOCAL OUTPUT FOLDER</span>
+              <code id="quick-output-folder-path">data/clips</code>
+            </div>
+            <button id="btn-open-clips-top" type="button" class="button button-outline folder-open-btn">
+              📁 Open clips folder
+            </button>
+          </div>
+
+          <div class="publish-progress">
+            <div>
+              <span>OVERALL PROGRESS</span>
+              <strong id="quick-overall-progress-label">0% · 0 / 0 extracted</strong>
+            </div>
+            <div class="progress-track"><span id="quick-overall-progress-bar"></span></div>
+          </div>
+
+          <div id="quick-publish-list" class="publish-list"></div>
+
+          <div class="page-actions">
+            <button id="btn-quick-cancel" type="button" class="button button-quiet" hidden>Cancel</button>
+            <button id="btn-quick-open-folder" type="button" class="button button-outline" hidden>📁 Open clips folder</button>
+            <button id="btn-quick-back-2" type="button" class="button button-quiet" hidden>← Back to clips</button>
+            <button id="btn-quick-retry" type="button" class="button button-primary" hidden>Retry failed clips <span>↻</span></button>
+            <button id="btn-quick-done" type="button" class="button button-primary" hidden>Create another <span>→</span></button>
+          </div>
+        </section>
+
+        <!-- STEP 3B: PUBLISH SHORTS & REELS -->
+        <section id="view-step-3-publish" class="page-section publish-page" hidden>
+          <div class="eyebrow"><span class="eyebrow-line"></span> STEP 03 / PUBLISH</div>
+          <h1 id="publish-step3-title">Publishing your<br><span class="accent-text">YouTube Shorts.</span></h1>
+          <p id="publish-step3-intro" class="page-intro">Your selected videos are being rendered and uploaded. Keep Clipflow open.</p>
+
+          <div class="publish-progress">
+            <div>
+              <span>OVERALL PROGRESS</span>
+              <strong id="publish-overall-progress-label">0% · 0 / 0 ready</strong>
+            </div>
+            <div class="progress-track"><span id="publish-overall-progress-bar"></span></div>
+          </div>
+
+          <div id="publish-list" class="publish-list"></div>
+
+          <div class="page-actions">
+            <button id="btn-publish-cancel" type="button" class="button button-quiet" hidden>Cancel</button>
+            <button id="btn-publish-save-local" type="button" class="button button-outline" hidden>💾 Save locally (no upload)</button>
+            <button id="btn-publish-retry" type="button" class="button button-primary" hidden>Retry failed items <span>↻</span></button>
+            <button id="btn-publish-done" type="button" class="button button-primary" hidden>Create another <span>→</span></button>
+          </div>
+        </section>
+      </div>
+
+      <footer class="page-footer">
+        <span>CLIPFLOW DESKTOP STUDIO</span>
+        <span>Native macOS App · Zero Python</span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- CANCEL CONFIRMATION DIALOG -->
+  <div id="cancel-dialog" class="dialog-backdrop" role="presentation" hidden>
+    <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-title">
+      <span class="section-kicker">CANCEL PROCESSING</span>
+      <h2 id="cancel-title">Are you sure?</h2>
+      <p>Yes will stop queued items and active FFmpeg rendering/extraction, and return to Set your clips.</p>
+      <p id="cancel-dialog-error" class="field-error" hidden></p>
+      <div class="confirm-dialog-actions">
+        <button id="btn-cancel-dialog-no" type="button" class="button button-quiet">No, keep going</button>
+        <button id="btn-cancel-dialog-yes" type="button" class="button button-primary">Yes, cancel and return</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- LOCAL SAVE RESULT DIALOG -->
+  <div id="local-save-dialog" class="dialog-backdrop" role="presentation" hidden>
+    <section class="confirm-dialog local-save-dialog" role="dialog" aria-modal="true" aria-labelledby="local-save-title">
+      <div class="dialog-header-row">
+        <div>
+          <span class="section-kicker">LOCAL STORAGE READY</span>
+          <h2 id="local-save-title">Files saved to your Mac</h2>
+        </div>
+        <button id="btn-local-save-close-x" type="button" class="button button-quiet dialog-close-x" aria-label="Close">✕</button>
+      </div>
+      <p class="dialog-desc">
+        Your videos and matching <code>.txt</code> metadata files have been saved locally. <strong>No content was uploaded to YouTube or Instagram.</strong>
+      </p>
+      <div id="local-save-summary" class="saved-folders-summary"></div>
+      <div class="confirm-dialog-actions">
+        <button id="btn-local-save-done" type="button" class="button button-primary">Done</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

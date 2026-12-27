@@ -1,0 +1,29 @@
+{
+    "cloudinary_config": {
+        "cloud_name": "mpjwfoqe",
+        "api_key": "276118829282542",
+        "api_secret": "NAeF3mvNV-WqVc3np4y4Ykysj_0",
+        "secure": true
+    },
+    "instagram_config": {
+        "account_id": "17841423943175657",
+        "access_token": "EABClfJaWds0BS4ex1hdjJTFNjGdvehFZAFEZBXiDhAeiRVMEqUCYP6cO7ZA5iXQ0YWtCr0HqoTBmZCABlBucl9TCgfza57dlGZA9SDjtFywyuvXmyKdi10okeVoz5PeJl3EmJ1swB3E4pRoVJx9Hi61IqDqZByxOYZCl3YwsZAAd8ZBKJgNbAxZBZA8G7QUufVe6hy7qECAQ9uX80kdMsiafXUjRAkN6iVt1m80IBW3PswGV3FlOgILdQZDZD",
+        "api_version": "v21.0"
+    },
+    "youtube_config": {
+        "installed": {
+            "client_id": "1069943339752-p2fv0856cmifll7uj7sa4dj0g0gag18a.apps.googleusercontent.com",
+            "project_id": "gen-lang-client-0611215714",
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+            "client_secret": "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",
+            "redirect_uris": [
+                "http://localhost"
+            ]
+        }
+    },
+    "gemini_config": {
+        "api_key": "AQ.Ab8RN6K6WSOQcNxBaEogZvo5hUc7tDM7pHEKlep8ybdfjfV57g"
+    }
+}
