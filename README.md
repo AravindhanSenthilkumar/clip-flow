@@ -50,5 +50,5 @@ npm run verify
 
 ```bash
 npm run pack:mac   # Builds dist/mac-arm64/Clipflow.app
-npm run dist:mac   # Builds DMG & ZIP installers in dist/
+npm run dist:mac   # Builds DMG installer in dist/ (and removes unpacked dist/mac-arm64/)
 ```

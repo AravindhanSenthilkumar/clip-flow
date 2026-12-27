@@ -13,7 +13,7 @@
     "check": "node --check src/main/main.js && node --check src/main/config.js && node --check src/main/tools.js && node --check src/main/imaging.js && node --check src/main/media.js && node --check src/main/subtitles.js && node --check src/main/gemini.js && node --check src/main/youtube.js && node --check src/main/instagram.js && node --check src/main/localExport.js && node --check src/preload/preload.js && node --check src/renderer/app.js",
     "verify": "npm run check && npm test",
     "pack:mac": "electron-builder --mac --dir",
-    "dist:mac": "electron-builder --mac dmg zip"
+    "dist:mac": "electron-builder --mac dmg && rm -rf dist/mac-arm64"
   },
   "build": {
     "appId": "com.aravindhan.clipflow",
@@ -43,12 +43,6 @@
       "target": [
         {
           "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
           "arch": [
             "arm64"
           ]
