@@ -1,7 +1,7 @@
 {
   "name": "clipflow-mac",
   "productName": "Clipflow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "macOS Electron desktop app to turn long-form videos into 4K/HDR10 YouTube Shorts, Instagram Reels, and Quick WebM Clips with AI metadata and captions.",
   "main": "src/main/main.js",
   "author": "Aravindhan",

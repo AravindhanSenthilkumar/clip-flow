@@ -20,23 +20,25 @@ const media = require('../src/main/media');
 const youtube = require('../src/main/youtube');
 const localExport = require('../src/main/localExport');
 
-test('config getRuntimePaths handles packaged macOS app safely even if getPath throws', () => {
+test('config getRuntimePaths stores data/outputs under Desktop/data cleanly with fallback', () => {
   const prevEnv = process.env.CLIPFLOW_DATA_DIR;
   delete process.env.CLIPFLOW_DATA_DIR;
   try {
     const fakePackagedApp = {
       isPackaged: true,
       getPath(key) {
-        if (key === 'videos') return '/Users/test/Movies';
+        if (key === 'desktop') return '/Users/test/Desktop';
         if (key === 'userData') return '/Users/test/Library/Application Support/Clipflow';
         if (key === 'home') return '/Users/test';
         throw new Error(`Failed to get '${key}' path`);
       },
     };
     const p1 = config.getRuntimePaths(fakePackagedApp);
-    assert.equal(p1.exportBaseDir, path.join('/Users/test/Movies', 'Clipflow'));
-    assert.equal(p1.outputDir, path.join('/Users/test/Movies', 'Clipflow', 'shorts'));
-    assert.equal(p1.dataDir, path.join('/Users/test/Library/Application Support/Clipflow', 'data'));
+    assert.equal(p1.dataDir, path.join('/Users/test/Desktop', 'data'));
+    assert.equal(p1.exportBaseDir, path.join('/Users/test/Desktop', 'data'));
+    assert.equal(p1.outputDir, path.join('/Users/test/Desktop', 'data', 'shorts'));
+    assert.equal(p1.reelDir, path.join('/Users/test/Desktop', 'data', 'reels'));
+    assert.equal(p1.clipsDir, path.join('/Users/test/Desktop', 'data', 'clips'));
 
     const brokenApp = {
       isPackaged: true,
@@ -45,8 +47,8 @@ test('config getRuntimePaths handles packaged macOS app safely even if getPath t
       },
     };
     const p2 = config.getRuntimePaths(brokenApp);
-    assert.ok(p2.exportBaseDir.endsWith(path.join('Movies', 'Clipflow')));
-    assert.ok(p2.dataDir.endsWith(path.join('Application Support', 'Clipflow', 'data')));
+    assert.ok(p2.dataDir.endsWith(path.join('Desktop', 'data')));
+    assert.ok(p2.clipsDir.endsWith(path.join('Desktop', 'data', 'clips')));
   } finally {
     if (prevEnv !== undefined) process.env.CLIPFLOW_DATA_DIR = prevEnv;
   }

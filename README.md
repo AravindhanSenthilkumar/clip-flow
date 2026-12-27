@@ -15,10 +15,10 @@ Clipflow is a standalone macOS Electron desktop app that turns long-form videos 
 ## Features
 
 - **Direct Local Video & YouTube Link Support**: Reads local MP4, MOV, MKV, WebM, and AVI files directly without slow multi-GB disk duplication, or downloads YouTube videos via `yt-dlp` with ID caching.
-- **Quick WebM Clips Mode**: Multi-cut (`N` cuts per clip) extraction directly to `clips/` as **9:16 4K (2160×3840) VP9 + Opus** WebM files with top-left logo and per-clip progress bars.
+- **Quick WebM Clips Mode**: Multi-cut (`N` cuts per clip) extraction directly to `~/Desktop/data/clips/` as **9:16 4K (2160×3840) VP9 + Opus** WebM files with top-left logo and per-clip progress bars.
 - **YouTube Shorts (9:16 & 16:9) & Instagram Reels**: Up to 20 Shorts/Videos (preserving 4K HDR10 PQ when present) and 20 Reels, with optional AI Metadata generation (title, structured description, tags, caption) and automatic speech-to-text burned subtitles (`Auto CC`) + live preview.
 - **Top-Left Logo Overlay**: Reads `logo/` folder (with HDR10 BT.2020 ST 2084 PNG support and custom upload/delete).
-- **Save Locally (No Upload)**: Stores rendered videos and matching `.txt` / `.srt` files locally without duplicating already-rendered files.
+- **Save Locally (No Upload)**: Stores rendered videos and matching `.txt` / `.srt` files under `~/Desktop/data/{shorts,reels}` without duplicating already-rendered files.
 - **Native OAuth & Publishing**: Loopback desktop Google OAuth, automatic IST schedule slot calculation (`6 AM / 1 PM / 7 PM IST`), YouTube Resumable Upload, and Cloudinary + Instagram Graph API Reel publishing.
 
 ## Prerequisites

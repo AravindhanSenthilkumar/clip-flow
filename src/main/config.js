@@ -65,27 +65,19 @@ function getRuntimePaths(overrideApp) {
   const isPackaged = Boolean(electronApp && electronApp.isPackaged);
   const envDataDir = (process.env.CLIPFLOW_DATA_DIR || '').trim();
   const homeDir = safeGetElectronPath(electronApp, 'home', () => os.homedir());
+  const desktopDir = safeGetElectronPath(
+    electronApp,
+    'desktop',
+    () => path.join(homeDir, 'Desktop')
+  );
 
   let dataDir;
   let exportBaseDir;
   if (envDataDir) {
     dataDir = path.resolve(envDataDir);
     exportBaseDir = dataDir;
-  } else if (isPackaged && electronApp) {
-    const userDataDir = safeGetElectronPath(
-      electronApp,
-      'userData',
-      () => path.join(homeDir, 'Library', 'Application Support', 'Clipflow')
-    );
-    const videosDir = safeGetElectronPath(
-      electronApp,
-      'videos',
-      () => path.join(homeDir, 'Movies')
-    );
-    dataDir = path.join(userDataDir, 'data');
-    exportBaseDir = path.join(videosDir, 'Clipflow');
   } else {
-    dataDir = path.join(APP_ROOT, 'data');
+    dataDir = path.join(desktopDir, 'data');
     exportBaseDir = dataDir;
   }
 

@@ -1216,7 +1216,7 @@
   }
 
   function renderStep3Quick() {
-    el.quickOutputFolderPath.textContent = state.paths?.clipsFolder || 'data/clips';
+    el.quickOutputFolderPath.textContent = state.paths?.clipsFolder || '~/Desktop/data/clips';
     const doneCount = state.quickClips.filter((c) => c.state === 'extracted').length;
     const total = state.quickClips.length;
     const sumPct = state.quickClips.reduce((acc, c) => acc + (c.progressPercent || 0), 0);
